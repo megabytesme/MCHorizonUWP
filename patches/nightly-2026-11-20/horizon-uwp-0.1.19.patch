@@ -10252,10 +10252,10 @@ index d7d8d805a47248e51d897aff17bde9cbd4bb7518..a945dbd72646bb374c5a50c86299cbab
          frame: &wgpu::TextureView,
 diff --git a/crates/horizon-client-render/src/gfx/fl91.rs b/crates/horizon-client-render/src/gfx/fl91.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..cba03d0aab46c57537b682e4eff3cf9a5a1cfb41
+index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d22b32125
 --- /dev/null
 +++ b/crates/horizon-client-render/src/gfx/fl91.rs
-@@ -0,0 +1,1444 @@
+@@ -0,0 +1,1502 @@
 +//! Direct3D 11 Feature Level 9_1 compatibility types, atlases, and helpers.
 +//!
 +//! FL9_1 restricts texture dimensions (2048 2D, 512 cube), omits 2D texture
@@ -10634,6 +10634,19 @@ index 0000000000000000000000000000000000000000..cba03d0aab46c57537b682e4eff3cf9a
 +    start.div_ceil(scale)..start.saturating_add(length).div_ceil(scale)
 +}
 +
++/// Each ARM32 upload gets at most 64 destination rows. Multiples of the
++/// downsampling scale preserve the atlas-wide sampling grid across strips.
++fn arm32_atlas_source_strips(
++    height: u32,
++    scale_y: u32,
++) -> impl Iterator<Item = std::ops::Range<u32>> {
++    const DESTINATION_ROWS: u32 = 64;
++    let source_rows = DESTINATION_ROWS.saturating_mul(scale_y);
++    (0..height)
++        .step_by(source_rows as usize)
++        .map(move |top| top..top.saturating_add(source_rows).min(height))
++}
++
 +impl TiledAtlas {
 +    pub const MAX_WIDTH: u32 = ATLAS_COLS * ATLAS_TILE_DIM;
 +    pub const MAX_HEIGHT: u32 = ATLAS_ROWS * ATLAS_TILE_DIM;
@@ -10648,7 +10661,12 @@ index 0000000000000000000000000000000000000000..cba03d0aab46c57537b682e4eff3cf9a
 +        if src_width == 0 || src_height == 0 {
 +            return Err(format!("FL9_1 virtual atlas {src_width}x{src_height} is empty").into());
 +        }
-+        let expected = src_width as usize * src_height as usize * 4;
++        let source_stride = (src_width as usize)
++            .checked_mul(4)
++            .ok_or("FL9_1 atlas source stride overflow")?;
++        let expected = source_stride
++            .checked_mul(src_height as usize)
++            .ok_or("FL9_1 atlas source size overflow")?;
 +        if rgba.len() < expected {
 +            return Err(format!(
 +                "FL9_1 virtual atlas pixel buffer too small: {} < {expected}",
@@ -10730,10 +10748,25 @@ index 0000000000000000000000000000000000000000..cba03d0aab46c57537b682e4eff3cf9a
 +            views: views_vec.try_into().ok().unwrap(),
 +            active,
 +        };
-+        // A tile can stage 16 MiB. Release each initial upload on the 32-bit
-+        // UWP device before staging the next, alongside the full CPU atlas.
-+        let flush = cfg!(all(target_vendor = "uwp", target_arch = "arm")).then_some(device);
-+        atlas.queue_subrect(queue, 0, 0, src_width, src_height, rgba, flush)?;
++        if cfg!(all(target_vendor = "uwp", target_arch = "arm")) {
++            // Pack reload keeps the old renderer alive for rollback. Drain
++            // each strip to bound CPU and queued upload staging on ARM32.
++            for rows in arm32_atlas_source_strips(src_height, scale_y) {
++                let begin = rows.start as usize * source_stride;
++                let end = rows.end as usize * source_stride;
++                atlas.queue_subrect(
++                    queue,
++                    0,
++                    rows.start,
++                    src_width,
++                    rows.end - rows.start,
++                    &rgba[begin..end],
++                    Some(device),
++                )?;
++            }
++        } else {
++            atlas.queue_subrect(queue, 0, 0, src_width, src_height, rgba, None)?;
++        }
 +        Ok(atlas)
 +    }
 +
@@ -10795,7 +10828,7 @@ index 0000000000000000000000000000000000000000..cba03d0aab46c57537b682e4eff3cf9a
 +                    })
 +                    .map(|_| ());
 +            }
-+        });
++        })?;
 +        result.map_err(Into::into)
 +    }
 +
@@ -10810,20 +10843,24 @@ index 0000000000000000000000000000000000000000..cba03d0aab46c57537b682e4eff3cf9a
 +        h: u32,
 +        rgba: &[u8],
 +    ) {
-+        self.for_each_tile_subrect(x, y, w, h, rgba, |tex, tx, ty, copy_w, copy_h, staging| {
-+            uploads.texture(
-+                encoder,
-+                wgpu::TexelCopyTextureInfo {
-+                    texture: tex,
-+                    mip_level: 0,
-+                    origin: wgpu::Origin3d { x: tx, y: ty, z: 0 },
-+                    aspect: wgpu::TextureAspect::All,
-+                },
-+                copy_w,
-+                copy_h,
-+                staging,
-+            );
-+        });
++        if let Err(error) =
++            self.for_each_tile_subrect(x, y, w, h, rgba, |tex, tx, ty, copy_w, copy_h, staging| {
++                uploads.texture(
++                    encoder,
++                    wgpu::TexelCopyTextureInfo {
++                        texture: tex,
++                        mip_level: 0,
++                        origin: wgpu::Origin3d { x: tx, y: ty, z: 0 },
++                        aspect: wgpu::TextureAspect::All,
++                    },
++                    copy_w,
++                    copy_h,
++                    staging,
++                );
++            })
++        {
++            log::warn!("Horizon: could not stage FL9_1 atlas update: {error}");
++        }
 +    }
 +
 +    fn for_each_tile_subrect(
@@ -10834,9 +10871,9 @@ index 0000000000000000000000000000000000000000..cba03d0aab46c57537b682e4eff3cf9a
 +        mut h: u32,
 +        rgba: &[u8],
 +        mut emit: impl FnMut(&wgpu::Texture, u32, u32, u32, u32, &[u8]),
-+    ) {
++    ) -> Result<()> {
 +        if w == 0 || h == 0 {
-+            return;
++            return Ok(());
 +        }
 +        let downsampled;
 +        let pixels = if self.scale_x > 1 || self.scale_y > 1 {
@@ -10845,11 +10882,12 @@ index 0000000000000000000000000000000000000000..cba03d0aab46c57537b682e4eff3cf9a
 +            let cols = atlas_sample_range(x, w, sx);
 +            let rows = atlas_sample_range(y, h, sy);
 +            if cols.is_empty() || rows.is_empty() {
-+                return;
++                return Ok(());
 +            }
 +            let dw = cols.end - cols.start;
 +            let dh = rows.end - rows.start;
-+            let mut out = Vec::with_capacity(dw as usize * dh as usize * 4);
++            let mut out = Vec::new();
++            out.try_reserve_exact(dw as usize * dh as usize * 4)?;
 +            for row in rows.clone() {
 +                let src_y = (row * sy - y) as usize;
 +                for col in cols.clone() {
@@ -10870,7 +10908,7 @@ index 0000000000000000000000000000000000000000..cba03d0aab46c57537b682e4eff3cf9a
 +        let x_end = x.saturating_add(w).min(self.width);
 +        let y_end = y.saturating_add(h).min(self.height);
 +        if x >= x_end || y >= y_end {
-+            return;
++            return Ok(());
 +        }
 +        let src_stride = w as usize * 4;
 +        for row in 0..ATLAS_ROWS {
@@ -10896,7 +10934,8 @@ index 0000000000000000000000000000000000000000..cba03d0aab46c57537b682e4eff3cf9a
 +                let copy_w = ix1 - ix0;
 +                let copy_h = iy1 - iy0;
 +                let row_bytes = copy_w as usize * 4;
-+                let mut staging = Vec::with_capacity(row_bytes * copy_h as usize);
++                let mut staging = Vec::new();
++                staging.try_reserve_exact(row_bytes * copy_h as usize)?;
 +                for sy in (iy0 - y)..(iy1 - y) {
 +                    let row_start = sy as usize * src_stride + (ix0 - x) as usize * 4;
 +                    staging.extend_from_slice(&pixels[row_start..row_start + row_bytes]);
@@ -10911,6 +10950,7 @@ index 0000000000000000000000000000000000000000..cba03d0aab46c57537b682e4eff3cf9a
 +                );
 +            }
 +        }
++        Ok(())
 +    }
 +}
 +
@@ -11011,6 +11051,24 @@ index 0000000000000000000000000000000000000000..cba03d0aab46c57537b682e4eff3cf9a
 +
 +#[cfg(test)]
 +mod tests {
++    #[test]
++    fn arm32_initial_atlas_strips_keep_every_sampled_row_under_the_upload_bound() {
++        for (height, scale_y) in [(137, 1), (513, 3), (2049, 2), (6145, 2)] {
++            let whole: Vec<_> = super::atlas_sample_range(0, height, scale_y)
++                .map(|row| row * scale_y)
++                .collect();
++            let striped: Vec<_> = super::arm32_atlas_source_strips(height, scale_y)
++                .flat_map(|strip| {
++                    let sampled =
++                        super::atlas_sample_range(strip.start, strip.len() as u32, scale_y);
++                    assert!(sampled.len() <= 64);
++                    sampled.map(move |row| row * scale_y)
++                })
++                .collect();
++            assert_eq!(striped, whole);
++        }
++    }
++
 +    use super::*;
 +
 +    #[test]
@@ -133848,3 +133906,129 @@ index 456a0378c..9ad5aa1ae 100644
  }
  
  /// The phase's frame figures over its blocks (one for a flight).
+diff --git a/crates/horizon-client/src/server_packs.rs b/crates/horizon-client/src/server_packs.rs
+--- a/crates/horizon-client/src/server_packs.rs
++++ b/crates/horizon-client/src/server_packs.rs
+@@ -461,6 +461,23 @@
+     /// the packs that were active are loaded again: the packs to reload with
+     /// are returned, and this is called again with that reload's outcome.
+     pub fn reloaded(&mut self, ok: bool) -> Option<Vec<(u128, PathBuf)>> {
++        self.finish_reload(ok, false)
++    }
++
++    /// Reject a pack before staging changes any resources. An empty server
++    /// stack can keep the live resources when there is nothing to restore.
++    pub fn reject_before_staging(
++        &mut self,
++        active_stack_empty: bool,
++    ) -> Option<Vec<(u128, PathBuf)>> {
++        self.finish_reload(false, active_stack_empty)
++    }
++
++    fn finish_reload(
++        &mut self,
++        ok: bool,
++        unchanged_empty_stack: bool,
++    ) -> Option<Vec<(u128, PathBuf)>> {
+         let mut reload = self.reload.take()?;
+         self.update = true;
+         if ok {
+@@ -500,8 +517,11 @@
+                 Activation::Active => reload.load.push(pack.generation),
+             }
+         }
++        let paths = self.paths(&reload.load);
++        if unchanged_empty_stack && reload.unload.is_empty() && paths.is_empty() {
++            return None;
++        }
+         reload.recovery = true;
+-        let paths = self.paths(&reload.load);
+         self.reload = Some(reload);
+         Some(paths)
+     }
+@@ -615,6 +635,30 @@
+         );
+         // The recovery reload has none of the server's packs.
+         assert_eq!(reloads[1], []);
++    }
++
++    #[test]
++    fn an_initial_pack_rejected_before_staging_keeps_the_live_resources() {
++        let mut sp = ServerPacks::default();
++        sp.connect(Prompt::Allowed);
++        sp.push(1, "http://a/bad.zip", None);
++        assert_eq!(sp.tick().download.len(), 1);
++        sp.downloaded(ok(1));
++        assert_eq!(sp.tick().reload, Some(vec![(1, PathBuf::from("/p/1"))]));
++
++        assert!(sp.reject_before_staging(true).is_none());
++        assert!(sp.tick().reload.is_none());
++        assert_eq!(
++            sp.take_replies(),
++            [(1, ACCEPTED), (1, DOWNLOADED), (1, FAILED_RELOAD)]
++        );
++
++        sp.push(2, "http://a/valid.zip", None);
++        settle(&mut sp, &mut |r| ok(r[0].id), &mut |_| true);
++        assert_eq!(
++            sp.take_replies(),
++            [(2, ACCEPTED), (2, DOWNLOADED), (2, SUCCESSFULLY_LOADED)]
++        );
+     }
+ 
+     #[test]
+diff --git a/crates/horizon-client/src/game/world/server_packs.rs b/crates/horizon-client/src/game/world/server_packs.rs
+--- a/crates/horizon-client/src/game/world/server_packs.rs
++++ b/crates/horizon-client/src/game/world/server_packs.rs
+@@ -483,7 +483,14 @@
+             .collect();
+         let Some(server) = server else {
+             log::warn!("Horizon: invalid pack metadata in a server pack, ignoring all");
+-            self.finish_pack_reload(false);
++            let active_stack_empty = self.server_packs.active.is_empty();
++            if let Some(recovery) = self
++                .server_packs
++                .packs
++                .reject_before_staging(active_stack_empty)
++            {
++                self.start_pack_reload(&recovery);
++            }
+             return;
+         };
+         self.server_packs.active = server;
+diff --git a/crates/horizon-assets/src/zip.rs b/crates/horizon-assets/src/zip.rs
+--- a/crates/horizon-assets/src/zip.rs
++++ b/crates/horizon-assets/src/zip.rs
+@@ -20,7 +20,7 @@
+ const MAX_ENTRY: usize = 1 << 30;
+ /// The most every entry inflates to together, once per archive: per-entry
+ /// limits still let a bomb spend its budget one 1 GiB entry at a time.
+-const MAX_TOTAL: usize = 4 << 30;
++const MAX_TOTAL: u64 = 4u64 << 30;
+ 
+ use crate::resource_source::metadata_fingerprint;
+ 
+@@ -216,7 +216,7 @@
+             entries,
+             folders,
+             len,
+-            budget: AtomicU64::new(MAX_TOTAL as u64),
++            budget: AtomicU64::new(MAX_TOTAL),
+         })
+     }
+     /// The central directory on, as read at opening: every entry's name, sizes
+@@ -638,7 +638,13 @@
+         // Its CRCs are zero: Java's ZipFile doesn't check them either.
+         let zip = Zip::from_bytes(archive()).unwrap();
+         assert_eq!(zip.names().collect::<Vec<_>>(), ["a/b.txt", "pack.mcmeta"]);
+-        assert_eq!(zip.read("pack.mcmeta").unwrap(), b"{\"pack\":{}}");
++        assert_eq!(zip.budget.load(Ordering::Relaxed), 1u64 << 32);
++        let metadata = zip.read("pack.mcmeta").unwrap();
++        assert_eq!(metadata, b"{\"pack\":{}}");
++        assert_eq!(
++            zip.budget.load(Ordering::Relaxed),
++            (1u64 << 32) - metadata.len() as u64
++        );
+         assert_eq!(zip.read("a/b.txt").unwrap(), b"hello hello hello hello");
+         assert!(zip.read("missing").is_err());
+     }
