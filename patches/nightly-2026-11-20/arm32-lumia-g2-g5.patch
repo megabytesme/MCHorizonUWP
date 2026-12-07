@@ -1,0 +1,217 @@
+diff --git a/crates/horizon-client-render/src/gfx/fl91.rs b/crates/horizon-client-render/src/gfx/fl91.rs
+index 6e78bea09..28ea263ab 100644
+--- a/crates/horizon-client-render/src/gfx/fl91.rs
++++ b/crates/horizon-client-render/src/gfx/fl91.rs
+@@ -419,8 +419,8 @@ fn arm32_atlas_source_strips(
+ 
+ // Keep logical queued atlas payload bounded; the driver may allocate more.
+ // A value of one restores the previous per-write drain policy for experiments.
+-const ARM_ATLAS_BATCH_WRITES: usize = 4;
+-const ARM_ATLAS_BATCH_BYTES: usize = 2 * 1024 * 1024;
++const ARM_ATLAS_BATCH_WRITES: usize = 8;
++const ARM_ATLAS_BATCH_BYTES: usize = 4 * 1024 * 1024;
+ 
+ #[derive(Default)]
+ struct AtlasUploadBatch {
+diff --git a/crates/horizon-client-render/src/gfx/arena.rs b/crates/horizon-client-render/src/gfx/arena.rs
+index 803cc23c9..810f10365 100644
+--- a/crates/horizon-client-render/src/gfx/arena.rs
++++ b/crates/horizon-client-render/src/gfx/arena.rs
+@@ -128,6 +128,7 @@ pub struct Arena {
+     usage: wgpu::BufferUsages,
+     /// A page being emptied (`Arena::close`): nothing is placed in it.
+     closing: Option<u32>,
++    replacement_limit: u64,
+     /// A page had to go to system memory (logged once).
+     spilled: bool,
+     sources_enabled: bool,
+@@ -141,6 +142,12 @@ pub struct Arena {
+ }
+ 
+ impl Arena {
++    /// Limit the vertex capacity of replacement pages, leaving fresh pages
++    /// and the maximum size of a single range subject to the usual limit.
++    pub(super) fn limit_replacement_bytes(&mut self, bytes: u64) {
++        self.replacement_limit = bytes / self.stride / GRAIN * GRAIN;
++    }
++
+     /// Vertices; `storage` also lets shaders read them as a storage buffer (a shader pack's
+     /// terrain program reads the other corners of a vertex's quad for its normal).
+     pub fn new(device: &wgpu::Device, stride: u64, capacity: u64, storage: bool) -> Self {
+@@ -228,6 +235,7 @@ impl Arena {
+             initial_capacity: capacity,
+             usage,
+             closing: None,
++            replacement_limit: u64::MAX,
+             spilled: false,
+             sources_enabled: false,
+             looks_enabled: false,
+@@ -513,7 +521,8 @@ impl Arena {
+         {
+             let current = page.capacity;
+             let grown = self.grown(current, len);
+-            if (grown - current >= len || grown == self.page_limit)
++            if grown <= self.replacement_limit
++                && (grown - current >= len || grown == self.page_limit)
+                 && self.grow(device, encoder, last, grown)
+                 && let Some(start) = self.pages[last].as_mut().unwrap().free.take(len)
+             {
+diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
+index 2b53f2cc0..9f72f22d6 100644
+--- a/crates/horizon-client-render/src/gfx.rs
++++ b/crates/horizon-client-render/src/gfx.rs
+@@ -4659,12 +4659,21 @@ impl Renderer {
+         // their opaque quads first, so each pass draws its part in a run or two.
+         crate::mesher::group_parts(adapter.get_info().backend == wgpu::Backend::Metal);
+         // Readable as storage where flat draws run: a shader pack's terrain program reads them.
+-        let arena = arena::Arena::new(
++        let mut arena = arena::Arena::new(
+             &device,
+             std::mem::size_of::<TerrainVertex>() as u64,
+             1 << 20,
+             flat_wanted,
+         );
++        if cfg!(all(target_vendor = "uwp", target_arch = "arm"))
++            && fl91
++            && adapter.get_info().backend == wgpu::Backend::Dx11
++        {
++            // Keep 36 MiB pages on ARM32 UWP DX11 FL9_1 and open a fresh page
++            // instead of allocating 54/81 MiB replacement buffers while holding
++            // the old page live.
++            arena.limit_replacement_bytes(36 << 20);
++        }
+         // Sections as one index list per frame where multi-draw is emulated.
+         let mut flat = flat_wanted.then(|| {
+             let buffers = [Some(wgpu::VertexBufferLayout {
+@@ -5437,6 +5446,27 @@ impl Renderer {
+             }
+         }
+     }
++    /// Retire heavy GPU atlases, arenas, and quad indices before rebuilding on the
++    /// same device during a resource-pack reload, then poll to reclaim immediately.
++    pub fn retire_for_pack_reload(&mut self) {
++        self.retire_startup_atlas();
++        self.indices.destroy();
++        for buffer in self.arena.clear() {
++            buffer.destroy();
++        }
++        for buffer in self.sorted_indices.clear() {
++            buffer.destroy();
++        }
++        if let Some(arena) = &mut self.translucent_arena {
++            for buffer in arena.clear() {
++                buffer.destroy();
++            }
++        }
++        let _ = self.device.poll(wgpu::PollType::Wait {
++            submission_index: None,
++            timeout: Some(std::time::Duration::from_secs(5)),
++        });
++    }
+     /// Reattach a window after surface loss or a failed renderer replacement.
+     pub fn recreate_surface(&mut self) -> Result<()> {
+         self.queue.wait();
+diff --git a/crates/horizon-client/src/game/world/packs/mod.rs b/crates/horizon-client/src/game/world/packs/mod.rs
+index d2ec54d48..7ec739c25 100644
+--- a/crates/horizon-client/src/game/world/packs/mod.rs
++++ b/crates/horizon-client/src/game/world/packs/mod.rs
+@@ -502,10 +502,65 @@ impl Game<'_> {
+         self.creative_screen.set_pack_modifiers(tab_modifiers);
+         let standalone_geometry =
+             super::native_block_entity_draw::StandaloneGeometry::new(&pack, &gui);
++        let display_reading = self
++            .renderer
++            .as_ref()
++            .map(|r| r.display_reading())
++            .unwrap_or_default();
+         // Keep the working GPU resources, and hand its window surface over.
+         if let Some(renderer) = &mut self.renderer {
+             renderer.release_surface();
++            // On ARM32 UWP, destroy the old GPU atlases before allocating the
++            // server pack's replacement atlases on the SAME D3D11 device
++            // (reusing all kept pipelines and avoiding an orphaned device).
++            #[cfg(all(target_arch = "arm", target_vendor = "uwp"))]
++            renderer.retire_for_pack_reload();
+         }
++        // On ARM32 UWP, also drop the old ~256 MiB CPU pack/UI atlas before
++        // build_renderer uploads the new pack's textures on the same device.
++        #[cfg(all(target_arch = "arm", target_vendor = "uwp"))]
++        let renderer = {
++            self.pack = pack;
++            let skip = self
++                .settings
++                .extras
++                .skip_modded_splashes_if_vanilla_modified;
++            self.gui = gui.with_splashes(&self.pack.source, &self.vanilla_root(), skip);
++            match self
++                .window
++                .clone()
++                .map(|window| {
++                    build_renderer(
++                        window,
++                        self.options.offscreen,
++                        &self.pack,
++                        &self.gui,
++                        self.renderer.as_ref(),
++                        Some(textures),
++                        self.settings.horizon.api,
++                        self.settings.horizon.translucent_batching,
++                        self.settings.vsync,
++                        &self.settings.horizon,
++                        super::shader_packs::picked_pack_shape(&self.settings),
++                        display_reading,
++                        (
++                            self.settings.file.int("textureFiltering"),
++                            self.settings.file.int("maxAnisotropyBit"),
++                        ),
++                    )
++                })
++                .transpose()
++            {
++                Ok(renderer) => renderer,
++                Err(error) => {
++                    // The previous renderer's GPU atlases and buffers were retired;
++                    // drop it so callers cannot draw into a retired renderer.
++                    self.renderer = None;
++                    return Err(error);
++                }
++            }
++        };
++        #[cfg(not(all(target_arch = "arm", target_vendor = "uwp")))]
+         let renderer = match self
+             .window
+             .clone()
+@@ -522,10 +577,7 @@ impl Game<'_> {
+                     self.settings.vsync,
+                     &self.settings.horizon,
+                     super::shader_packs::picked_pack_shape(&self.settings),
+-                    self.renderer
+-                        .as_ref()
+-                        .map(|r| r.display_reading())
+-                        .unwrap_or_default(),
++                    display_reading,
+                     (
+                         self.settings.file.int("textureFiltering"),
+                         self.settings.file.int("maxAnisotropyBit"),
+@@ -567,12 +619,15 @@ impl Game<'_> {
+         }
+         self.options.resources = root.clone();
+         self.falling_vertices.get_mut().clear();
+-        self.pack = pack;
+-        let skip = self
+-            .settings
+-            .extras
+-            .skip_modded_splashes_if_vanilla_modified;
+-        self.gui = gui.with_splashes(&self.pack.source, &self.vanilla_root(), skip);
++        #[cfg(not(all(target_arch = "arm", target_vendor = "uwp")))]
++        {
++            self.pack = pack;
++            let skip = self
++                .settings
++                .extras
++                .skip_modded_splashes_if_vanilla_modified;
++            self.gui = gui.with_splashes(&self.pack.source, &self.vanilla_root(), skip);
++        }
+         self.standalone_geometry = standalone_geometry;
+         self.instance_groups.borrow_mut().clear();
+         // The new atlas's skin and map slots are blank: players and maps

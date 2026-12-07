@@ -1,0 +1,1545 @@
+diff --git a/wgpu-hal/src/dx11/fence.rs b/wgpu-hal/src/dx11/fence.rs
+index ded45fd0c..906640a57 100644
+--- a/wgpu-hal/src/dx11/fence.rs
++++ b/wgpu-hal/src/dx11/fence.rs
+@@ -66,6 +66,24 @@ impl NativeFence {
+     }
+ }
+ 
++// Experiment only: these waits consume native fence events enqueued only
++// after End + explicit Flush in submit_copy_batches_signaled. Ordinary polls,
++// zero-duration waits and all other targets/devices retain DONOTFLUSH.
++fn blocking_fence_poll_flags(
++    level: super::device::FeatureLevel,
++    timeout: Option<core::time::Duration>,
++) -> u32 {
++    if cfg!(all(target_os = "windows", target_vendor = "uwp", target_arch = "arm"))
++        && matches!(option_env!("HORIZON_DX11_FL91_WAIT_GETDATA_FLUSH"), Some("1"))
++        && matches!(level, super::device::FeatureLevel::L9_1 | super::device::FeatureLevel::L11_1)
++        && timeout.is_none_or(|limit| !limit.is_zero())
++    {
++        0
++    } else {
++        D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32
++    }
++}
++
+ impl NativeDevice {
+     /// Create an internal completion timeline starting at zero.
+     #[allow(dead_code)]
+@@ -200,6 +218,11 @@ impl NativeDevice {
+     /// Poll completed query events in submission order without flushing.
+     #[allow(dead_code)]
+     pub(crate) fn poll_native_fence(&self, fence: &NativeFence) -> Result<u64> {
++        self.poll_native_fence_with_flags(fence, D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32)
++    }
++
++    // Private wait-only seam; the body and lock/HRESULT/FIFO behavior stay shared.
++    fn poll_native_fence_with_flags(&self, fence: &NativeFence, flags: u32) -> Result<u64> {
+         self.validate_fence(fence)?;
+         let mut state = fence.state.lock();
+         let context = self.immediate_context();
+@@ -218,7 +241,7 @@ impl NativeDevice {
+                     query.as_raw(),
+                     core::ptr::null_mut(),
+                     0,
+-                    D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
++                    flags,
+                 )
+             });
+             #[cfg(not(any(test, feature = "dx11-test-fixture")))]
+@@ -228,7 +251,7 @@ impl NativeDevice {
+                     query.as_raw(),
+                     core::ptr::null_mut(),
+                     0,
+-                    D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
++                    flags,
+                 )
+             };
+             if status == S_FALSE {
+@@ -264,9 +287,10 @@ impl NativeDevice {
+         if let Some(status) = fence.state.lock().injected_wait_status.take() {
+             status.ok()?;
+         }
++        let poll_flags = blocking_fence_poll_flags(self.feature_level(), timeout);
+         let start = std::time::Instant::now();
+         loop {
+-            if self.poll_native_fence(fence)? >= value {
++            if self.poll_native_fence_with_flags(fence, poll_flags)? >= value {
+                 return Ok(true);
+             }
+             if let Some(limit) = timeout {
+diff --git a/wgpu-hal/src/dx11/hal_transfer.rs b/wgpu-hal/src/dx11/hal_transfer.rs
+index c321ea0d2..8ac45e182 100644
+--- a/wgpu-hal/src/dx11/hal_transfer.rs
++++ b/wgpu-hal/src/dx11/hal_transfer.rs
+@@ -12,28 +12,129 @@ use parking_lot::Mutex;
+ use windows::{
+     core::{Error, Interface, Result},
+     Win32::{
+-        Foundation::{E_FAIL, E_INVALIDARG},
++        Foundation::{E_FAIL, E_INVALIDARG, E_OUTOFMEMORY},
+         Graphics::{
+             Direct3D11::{
+                 ID3D11Buffer, ID3D11DeviceContext, ID3D11Texture2D, ID3D11Texture3D, D3D11_BOX,
+                 D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
+                 D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+             },
+-            Dxgi::Common::{DXGI_FORMAT_R8G8_SNORM, DXGI_SAMPLE_DESC},
++            Dxgi::Common::{
++                DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
++                DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
++                DXGI_FORMAT_R8G8_SNORM, DXGI_SAMPLE_DESC,
++            },
+         },
+     },
+ };
+ 
+-#[cfg(test)]
+-use windows::Win32::Graphics::Dxgi::Common::{
+-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM,
+-    DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+-};
+-
+ fn invalid() -> Error {
+     Error::from_hresult(E_INVALIDARG)
+ }
+ 
++// Experiment gate: armv7 UWP only, for common four-byte color formats and
++// readbacks whose full staging surface exceeds 1 MiB. At most 64 rows are
++// staged per Map; a single source row larger than the cap stays on the legacy path.
++const READBACK_STAGING_CAP_BYTES: u32 = 1024 * 1024;
++const READBACK_STRIP_MAX_ROWS: u32 = 64;
++
++fn bounded_readback_height(
++    eligible_format: bool,
++    width: u32,
++    height: u32,
++    row_bytes: u32,
++    arm_uwp_enabled: bool,
++) -> u32 {
++    if !arm_uwp_enabled
++        || !eligible_format
++        || width == 0
++        || height == 0
++        || row_bytes == 0
++        || width.checked_mul(4) != Some(row_bytes)
++        || row_bytes > READBACK_STAGING_CAP_BYTES
++    {
++        return height;
++    }
++    let full_bytes = u64::from(row_bytes) * u64::from(height);
++    if full_bytes <= u64::from(READBACK_STAGING_CAP_BYTES) {
++        return height;
++    }
++    let cap_rows = READBACK_STAGING_CAP_BYTES / row_bytes;
++    height.min(cap_rows.min(READBACK_STRIP_MAX_ROWS).max(1))
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++struct ReadbackStrip {
++    left: u32,
++    right: u32,
++    top: u32,
++    bottom: u32,
++    destination_offset: u32,
++}
++
++fn strip_staging_height(staging_height: u32, source_height: u32) -> Option<u32> {
++    (staging_height < source_height).then_some(staging_height)
++}
++
++fn process_readback_strips<E>(
++    source_left: u32,
++    source_right: u32,
++    source_top: u32,
++    total_rows: u32,
++    max_rows: u32,
++    destination_offset: u32,
++    destination_pitch: u32,
++    mut process_strip: impl FnMut(ReadbackStrip) -> core::result::Result<(), E>,
++    mut make_error: impl FnMut() -> E,
++) -> core::result::Result<(), E> {
++    let mut completed_rows = 0u32;
++    while completed_rows < total_rows {
++        let strip = next_readback_strip(
++            source_left,
++            source_right,
++            source_top,
++            completed_rows,
++            total_rows,
++            max_rows,
++            destination_offset,
++            destination_pitch,
++        )
++        .ok_or_else(|| make_error())?;
++        process_strip(strip)?;
++        completed_rows = completed_rows
++            .checked_add(strip.bottom - strip.top)
++            .ok_or_else(|| make_error())?;
++    }
++    Ok(())
++}
++
++fn next_readback_strip(
++    source_left: u32,
++    source_right: u32,
++    source_top: u32,
++    completed_rows: u32,
++    total_rows: u32,
++    max_rows: u32,
++    destination_offset: u32,
++    destination_pitch: u32,
++) -> Option<ReadbackStrip> {
++    if completed_rows >= total_rows || max_rows == 0 || source_left >= source_right {
++        return None;
++    }
++    let top = source_top.checked_add(completed_rows)?;
++    let rows = (total_rows - completed_rows).min(max_rows);
++    let bottom = top.checked_add(rows)?;
++    let destination_offset =
++        destination_offset.checked_add(completed_rows.checked_mul(destination_pitch)?)?;
++    Some(ReadbackStrip {
++        left: source_left,
++        right: source_right,
++        top,
++        bottom,
++        destination_offset,
++    })
++}
++
+ fn copy_layout(
+     layout: &wgt::TexelCopyBufferLayout,
+     width: u32,
+@@ -314,6 +415,7 @@ enum TextureToBufferSource {
+         source_subresource: u32,
+         staging: ID3D11Texture2D,
+         source_box: D3D11_BOX,
++        staging_height: Option<u32>,
+     },
+     Shadow {
+         shadow: Arc<Texture2DShadow>,
+@@ -551,8 +653,8 @@ impl NativeDevice {
+             .and_then(|offset| offset.checked_add(slice_total))
+             .ok_or_else(invalid)?;
+         offset.checked_add(total).ok_or_else(invalid)?;
+-        let (native_destination, destination_shadow) =
+-            self.texture_copy_buffer_destination_with_shadow(
++        let (native_destination, destination_shadow) = self
++            .texture_copy_buffer_destination_with_shadow(
+                 destination,
+                 u64::from(offset),
+                 total as usize,
+@@ -685,8 +787,8 @@ impl NativeDevice {
+         }
+         let (offset, pitch, row_bytes, total) =
+             copy_layout(layout, size.width, size.height, block)?;
+-        let (native_destination, destination_shadow) =
+-            self.texture_copy_buffer_destination_with_shadow(
++        let (native_destination, destination_shadow) = self
++            .texture_copy_buffer_destination_with_shadow(
+                 destination,
+                 u64::from(offset),
+                 total as usize,
+@@ -700,9 +802,22 @@ impl NativeDevice {
+                 extent: [size.width, size.height],
+             }
+         } else {
++            let source_format = self.texture_desc(texture)?.Format;
++            let eligible_format = source_format == DXGI_FORMAT_B8G8R8A8_UNORM
++                || source_format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
++                || source_format == DXGI_FORMAT_R8G8B8A8_UNORM
++                || source_format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
++            let staging_height = bounded_readback_height(
++                eligible_format,
++                size.width,
++                size.height,
++                row_bytes,
++                cfg!(all(target_arch = "arm", target_vendor = "uwp")),
++            );
++            let strip_height = strip_staging_height(staging_height, size.height);
+             let staging_desc = D3D11_TEXTURE2D_DESC {
+                 Width: size.width,
+-                Height: size.height,
++                Height: staging_height,
+                 MipLevels: 1,
+                 ArraySize: 1,
+                 Format: self.texture_desc(texture)?.Format,
+@@ -714,16 +829,88 @@ impl NativeDevice {
+                 CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                 ..Default::default()
+             };
+-            let mut staging = None;
+-            unsafe {
+-                self.raw_device()
+-                    .CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
+-            }
++            let staging = if strip_height.is_some() {
++                let mut cache = self.readback_staging.lock();
++                if let Some((w, h, fmt, ref tex)) = *cache {
++                    if w == size.width && h == staging_height && fmt == source_format {
++                        tex.clone()
++                    } else {
++                        *cache = None;
++                        let mut created = None;
++                        let create_result = unsafe {
++                            self.raw_device()
++                                .CreateTexture2D(&staging_desc, None, Some(&mut created))
++                        };
++                        if let Err(error) = create_result {
++                            if error.code().0 == E_OUTOFMEMORY.0 {
++                                unsafe {
++                                    self.immediate_context().Flush();
++                                    self.raw_device().CreateTexture2D(
++                                        &staging_desc,
++                                        None,
++                                        Some(&mut created),
++                                    )?;
++                                }
++                            } else {
++                                return Err(error);
++                            }
++                        }
++                        let tex = created.ok_or_else(|| Error::from_hresult(E_FAIL))?;
++                        *cache = Some((size.width, staging_height, source_format, tex.clone()));
++                        tex
++                    }
++                } else {
++                    let mut created = None;
++                    let create_result = unsafe {
++                        self.raw_device()
++                            .CreateTexture2D(&staging_desc, None, Some(&mut created))
++                    };
++                    if let Err(error) = create_result {
++                        if error.code().0 == E_OUTOFMEMORY.0 {
++                            unsafe {
++                                self.immediate_context().Flush();
++                                self.raw_device().CreateTexture2D(
++                                    &staging_desc,
++                                    None,
++                                    Some(&mut created),
++                                )?;
++                            }
++                        } else {
++                            return Err(error);
++                        }
++                    }
++                    let tex = created.ok_or_else(|| Error::from_hresult(E_FAIL))?;
++                    *cache = Some((size.width, staging_height, source_format, tex.clone()));
++                    tex
++                }
++            } else {
++                let mut created = None;
++                let create_result = unsafe {
++                    self.raw_device()
++                        .CreateTexture2D(&staging_desc, None, Some(&mut created))
++                };
++                if let Err(error) = create_result {
++                    if error.code().0 == E_OUTOFMEMORY.0 {
++                        unsafe {
++                            self.immediate_context().Flush();
++                            self.raw_device().CreateTexture2D(
++                                &staging_desc,
++                                None,
++                                Some(&mut created),
++                            )?;
++                        }
++                    } else {
++                        return Err(error);
++                    }
++                }
++                created.ok_or_else(|| Error::from_hresult(E_FAIL))?
++            };
+             TextureToBufferSource::Native {
+                 texture: source,
+                 source_subresource,
+-                staging: staging.ok_or_else(|| Error::from_hresult(E_FAIL))?,
++                staging,
+                 source_box,
++                staging_height: strip_height,
+             }
+         };
+         Ok(TextureToBuffer {
+@@ -854,46 +1041,109 @@ impl TextureToBuffer {
+                 source_subresource,
+                 staging,
+                 source_box,
++                staging_height,
+             } => unsafe {
+-                context.CopySubresourceRegion(
+-                    staging,
+-                    0,
+-                    0,
+-                    0,
+-                    0,
+-                    texture,
+-                    *source_subresource,
+-                    Some(source_box),
+-                );
+-                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+-                context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+-                let source_size = (self.rows as usize - 1)
+-                    .checked_mul(mapped.RowPitch as usize)
+-                    .and_then(|value| value.checked_add(self.row_bytes as usize));
+-                let result = if mapped.pData.is_null()
+-                    || mapped.RowPitch < self.row_bytes
+-                    || source_size.is_none()
+-                {
+-                    Err(Error::from_hresult(E_FAIL))
+-                } else {
+-                    let bytes = core::slice::from_raw_parts(
+-                        mapped.pData.cast::<u8>(),
+-                        source_size.unwrap(),
+-                    );
+-                    write_packed_rows(
+-                        context,
+-                        &self.destination,
+-                        self.destination_shadow.as_deref(),
++                if let Some(staging_height) = staging_height {
++                    process_readback_strips(
++                        source_box.left,
++                        source_box.right,
++                        source_box.top,
++                        self.rows,
++                        *staging_height,
+                         self.destination_offset,
+                         self.row_pitch,
+-                        self.row_bytes,
+-                        self.rows,
+-                        bytes,
+-                        mapped.RowPitch,
++                        |strip| {
++                            let strip_box = D3D11_BOX {
++                                top: strip.top,
++                                bottom: strip.bottom,
++                                ..*source_box
++                            };
++                            context.CopySubresourceRegion(
++                                staging,
++                                0,
++                                0,
++                                0,
++                                0,
++                                texture,
++                                *source_subresource,
++                                Some(&strip_box),
++                            );
++                            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
++                            context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
++                            let strip_rows = strip.bottom - strip.top;
++                            let source_size = (strip_rows as usize - 1)
++                                .checked_mul(mapped.RowPitch as usize)
++                                .and_then(|value| value.checked_add(self.row_bytes as usize));
++                            let result = if mapped.pData.is_null()
++                                || mapped.RowPitch < self.row_bytes
++                                || source_size.is_none()
++                            {
++                                Err(Error::from_hresult(E_FAIL))
++                            } else {
++                                let bytes = core::slice::from_raw_parts(
++                                    mapped.pData.cast::<u8>(),
++                                    source_size.unwrap(),
++                                );
++                                write_packed_rows(
++                                    context,
++                                    &self.destination,
++                                    self.destination_shadow.as_deref(),
++                                    strip.destination_offset,
++                                    self.row_pitch,
++                                    self.row_bytes,
++                                    strip_rows,
++                                    bytes,
++                                    mapped.RowPitch,
++                                )
++                            };
++                            context.Unmap(staging, 0);
++                            result
++                        },
++                        invalid,
+                     )
+-                };
+-                context.Unmap(staging, 0);
+-                result
++                } else {
++                    // Keep the original full-subresource copy path byte-for-byte for every
++                    // non-strip transfer, including block-compressed formats.
++                    context.CopySubresourceRegion(
++                        staging,
++                        0,
++                        0,
++                        0,
++                        0,
++                        texture,
++                        *source_subresource,
++                        Some(source_box),
++                    );
++                    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
++                    context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
++                    let source_size = (self.rows as usize - 1)
++                        .checked_mul(mapped.RowPitch as usize)
++                        .and_then(|value| value.checked_add(self.row_bytes as usize));
++                    let result = if mapped.pData.is_null()
++                        || mapped.RowPitch < self.row_bytes
++                        || source_size.is_none()
++                    {
++                        Err(Error::from_hresult(E_FAIL))
++                    } else {
++                        let bytes = core::slice::from_raw_parts(
++                            mapped.pData.cast::<u8>(),
++                            source_size.unwrap(),
++                        );
++                        write_packed_rows(
++                            context,
++                            &self.destination,
++                            self.destination_shadow.as_deref(),
++                            self.destination_offset,
++                            self.row_pitch,
++                            self.row_bytes,
++                            self.rows,
++                            bytes,
++                            mapped.RowPitch,
++                        )
++                    };
++                    context.Unmap(staging, 0);
++                    result
++                }
+             },
+         }
+     }
+@@ -943,14 +1193,7 @@ fn write_packed_rows(
+         };
+         let row_slice = &source[source_left..source_right];
+         unsafe {
+-            context.UpdateSubresource(
+-                destination,
+-                0,
+-                Some(&area),
+-                row_slice.as_ptr().cast(),
+-                0,
+-                0,
+-            );
++            context.UpdateSubresource(destination, 0, Some(&area), row_slice.as_ptr().cast(), 0, 0);
+         }
+         if let Some(shadow) = destination_shadow {
+             shadow.write(destination_left as usize, row_slice);
+@@ -1630,3 +1873,129 @@ mod tests {
+         Ok(())
+     }
+ }
++
++#[cfg(test)]
++mod bounded_readback_tests {
++    use super::*;
++
++    #[test]
++    fn selection_gate_and_compressed_formats_retain_full_height() {
++        let bc_full_height = bounded_readback_height(false, 2561, 1439, 2561 * 4, true);
++        assert_eq!(bc_full_height, 1439);
++        assert_eq!(strip_staging_height(bc_full_height, 1439), None);
++        assert_eq!(
++            bounded_readback_height(true, 2561, 1439, 2561 * 4, false),
++            1439
++        );
++        assert_eq!(
++            bounded_readback_height(true, 2561, 1439, 2561 * 2, true),
++            1439
++        );
++        let rgba_strips = bounded_readback_height(true, 2561, 1439, 2561 * 4, true);
++        assert_eq!(rgba_strips, 64);
++        assert_eq!(strip_staging_height(rgba_strips, 1439), Some(64));
++    }
++
++    #[test]
++    fn later_map_failure_stops_and_unmaps_every_prior_successful_map() {
++        let mut map_attempts = 0;
++        let mut successful_maps = 0;
++        let mut unmaps = 0;
++        let mut row_writes = 0;
++        let result = process_readback_strips(
++            3,
++            10,
++            17,
++            192,
++            64,
++            12,
++            10264,
++            |_| {
++                map_attempts += 1;
++                if map_attempts == 3 {
++                    return Err("map failed");
++                }
++                successful_maps += 1;
++                row_writes += 1;
++                unmaps += 1;
++                Ok(())
++            },
++            || "invalid strip",
++        );
++        assert_eq!(result, Err("map failed"));
++        assert_eq!(map_attempts, 3);
++        assert_eq!(successful_maps, 2);
++        assert_eq!(unmaps, successful_maps);
++        assert_eq!(row_writes, 2);
++    }
++
++    #[test]
++    fn later_write_failure_still_unmaps_its_successful_map_and_stops() {
++        let mut map_attempts = 0;
++        let mut successful_maps = 0;
++        let mut unmaps = 0;
++        let mut row_writes = 0;
++        let result = process_readback_strips(
++            3,
++            10,
++            17,
++            192,
++            64,
++            12,
++            10264,
++            |_| {
++                map_attempts += 1;
++                successful_maps += 1;
++                let write_failed = map_attempts == 3;
++                unmaps += 1;
++                if write_failed {
++                    Err("row write failed")
++                } else {
++                    row_writes += 1;
++                    Ok(())
++                }
++            },
++            || "invalid strip",
++        );
++        assert_eq!(result, Err("row write failed"));
++        assert_eq!(map_attempts, 3);
++        assert_eq!(successful_maps, 3);
++        assert_eq!(unmaps, successful_maps);
++        assert_eq!(row_writes, 2);
++    }
++
++    #[test]
++    fn strip_plan_preserves_crop_and_padded_destination_rows() {
++        let first = next_readback_strip(3, 10, 17, 0, 1439, 64, 12, 10264).unwrap();
++        assert_eq!(
++            first,
++            ReadbackStrip {
++                left: 3,
++                right: 10,
++                top: 17,
++                bottom: 81,
++                destination_offset: 12
++            }
++        );
++        let last = next_readback_strip(3, 10, 17, 1408, 1439, 64, 12, 10264).unwrap();
++        assert_eq!(
++            last,
++            ReadbackStrip {
++                left: 3,
++                right: 10,
++                top: 1425,
++                bottom: 1456,
++                destination_offset: 12 + 1408 * 10264
++            }
++        );
++        assert_eq!(
++            next_readback_strip(3, 10, 17, 1439, 1439, 64, 12, 10264),
++            None
++        );
++        assert_eq!(
++            next_readback_strip(3, 10, 17, 1, 1439, 64, u32::MAX, 1),
++            None
++        );
++    }
++}
++
+diff --git a/wgpu-hal/src/dx11/buffer.rs b/wgpu-hal/src/dx11/buffer.rs
+index 262f139df..0ac914179 100644
+--- a/wgpu-hal/src/dx11/buffer.rs
++++ b/wgpu-hal/src/dx11/buffer.rs
+@@ -20,6 +20,80 @@ use windows::{
+ 
+ const U32_MINMAX_BLOCK_ELEMENTS: usize = 256;
+ const U32_MINMAX_BLOCK_BYTES: usize = U32_MINMAX_BLOCK_ELEMENTS * 4;
++const BUFFER_OOM_CONTEXT_LOG_LIMIT: usize = 4;
++const BUFFER_OOM_CONTEXT_SETTING: Option<&str> = option_env!("HORIZON_DX11_BUFFER_OOM_CONTEXT");
++static CPU_SHADOW_OOM_CONTEXT_LOGS: core::sync::atomic::AtomicUsize =
++    core::sync::atomic::AtomicUsize::new(0);
++static D3D11_CREATE_BUFFER_OOM_CONTEXT_LOGS: core::sync::atomic::AtomicUsize =
++    core::sync::atomic::AtomicUsize::new(0);
++
++fn should_log_buffer_oom_context(
++    target_arm_uwp: bool,
++    setting: Option<&str>,
++    hresult: i32,
++    oom_hresult: i32,
++) -> bool {
++    target_arm_uwp && setting == Some("1") && hresult == oom_hresult
++}
++
++fn reserve_buffer_oom_context_log(
++    logs: &core::sync::atomic::AtomicUsize,
++    target_arm_uwp: bool,
++    setting: Option<&str>,
++    hresult: i32,
++    oom_hresult: i32,
++) -> bool {
++    if !should_log_buffer_oom_context(target_arm_uwp, setting, hresult, oom_hresult) {
++        return false;
++    }
++    logs.fetch_update(
++        core::sync::atomic::Ordering::Relaxed,
++        core::sync::atomic::Ordering::Relaxed,
++        |count| (count < BUFFER_OOM_CONTEXT_LOG_LIMIT).then_some(count + 1),
++    )
++    .is_ok()
++}
++
++fn log_buffer_oom_context(
++    logs: &core::sync::atomic::AtomicUsize,
++    stage: &str,
++    size: u32,
++    usage: wgt::BufferUses,
++    hresult: i32,
++) {
++    if !reserve_buffer_oom_context_log(
++        logs,
++        cfg!(all(target_arch = "arm", target_vendor = "uwp")),
++        BUFFER_OOM_CONTEXT_SETTING,
++        hresult,
++        E_OUTOFMEMORY.0,
++    ) {
++        return;
++    }
++    log::error!(
++        "D3D11 buffer allocation OOM: stage={} requested_bytes={} usage={:?} hresult=0x{:08X}",
++        stage,
++        size,
++        usage,
++        hresult as u32,
++    );
++}
++
++fn needs_buffer_cpu_shadow_for_target(usage: wgt::BufferUses, arm_uwp: bool) -> bool {
++    if !arm_uwp {
++        return usage.intersects(
++            wgt::BufferUses::INDEX | wgt::BufferUses::UNIFORM | wgt::BufferUses::COPY_SRC,
++        );
++    }
++    usage.intersects(wgt::BufferUses::INDEX | wgt::BufferUses::UNIFORM)
++        || (usage.contains(wgt::BufferUses::COPY_SRC)
++            && (!usage.contains(wgt::BufferUses::VERTEX)
++                || usage.contains(wgt::BufferUses::MAP_WRITE)))
++}
++
++fn needs_buffer_cpu_shadow(usage: wgt::BufferUses) -> bool {
++    needs_buffer_cpu_shadow_for_target(usage, cfg!(all(target_arch = "arm", target_vendor = "uwp")))
++}
+ 
+ #[derive(Debug)]
+ pub(super) struct BufferCpuShadow {
+@@ -101,11 +175,19 @@ fn scan_u32_minmax(bytes: &[u8]) -> (u32, u32) {
+ }
+ 
+ impl BufferCpuShadow {
+-    fn new(size: u32) -> Result<Self> {
++    fn new(size: u32, usage: wgt::BufferUses) -> Result<Self> {
+         let mut bytes = Vec::new();
+-        bytes
+-            .try_reserve_exact(size as usize)
+-            .map_err(|_| Error::from_hresult(E_OUTOFMEMORY))?;
++        bytes.try_reserve_exact(size as usize).map_err(|_| {
++            let error = Error::from_hresult(E_OUTOFMEMORY);
++            log_buffer_oom_context(
++                &CPU_SHADOW_OOM_CONTEXT_LOGS,
++                "cpu_shadow",
++                size,
++                usage,
++                E_OUTOFMEMORY.0,
++            );
++            error
++        })?;
+         bytes.resize(size as usize, 0);
+         Ok(Self {
+             state: Mutex::new(BufferCpuShadowState {
+@@ -501,17 +583,24 @@ impl NativeDevice {
+             BindFlags: native_buffer_bind_flags(self.feature_level(), usage)?,
+             ..Default::default()
+         };
+-        let cpu_shadow = if usage.intersects(
+-            wgt::BufferUses::INDEX | wgt::BufferUses::UNIFORM | wgt::BufferUses::COPY_SRC,
+-        ) {
+-            Some(Arc::new(BufferCpuShadow::new(size)?))
++        let cpu_shadow = if needs_buffer_cpu_shadow(usage) {
++            Some(Arc::new(BufferCpuShadow::new(size, usage)?))
+         } else {
+             None
+         };
+         let mut raw = None;
+-        unsafe {
+-            self.raw_device()
+-                .CreateBuffer(&desc, None, Some(&mut raw))?;
++        let create_result = unsafe { self.raw_device().CreateBuffer(&desc, None, Some(&mut raw)) };
++        if let Err(error) = create_result {
++            if error.code().0 == E_OUTOFMEMORY.0 {
++                log_buffer_oom_context(
++                    &D3D11_CREATE_BUFFER_OOM_CONTEXT_LOGS,
++                    "d3d11_create_buffer",
++                    size,
++                    usage,
++                    error.code().0,
++                );
++            }
++            return Err(error);
+         }
+         Ok(NativeBuffer {
+             raw: raw.ok_or_else(|| Error::from_hresult(E_FAIL))?,
+@@ -551,16 +640,46 @@ impl NativeDevice {
+             .checked_add(7)
+             .ok_or(crate::DeviceError::Unexpected)?
+             / 8;
+-        let mut words = Vec::<u64>::new();
+-        words
+-            .try_reserve_exact(count)
+-            .map_err(|_| crate::DeviceError::OutOfMemory)?;
+-        words.resize(count, 0);
+-        let mut words = words.into_boxed_slice();
++        const REUSABLE_MAP_READ_MIN_WORDS: usize = 256 * 1024;
++        let arm_uwp = cfg!(all(target_arch = "arm", target_vendor = "uwp"));
++        let mut words = if arm_uwp
++            && buffer.usage.contains(wgt::BufferUses::MAP_READ)
++            && count >= REUSABLE_MAP_READ_MIN_WORDS
++        {
++            let cached = self.readback_map_words.lock().take();
++            match cached {
++                Some(existing) if existing.len() >= count => existing,
++                other => {
++                    // Drop any smaller cached buffer before allocating a larger one
++                    // so we do not pin old memory or clobber a concurrent larger slot.
++                    drop(other);
++                    let mut v = Vec::<u64>::new();
++                    v.try_reserve_exact(count)
++                        .map_err(|_| crate::DeviceError::OutOfMemory)?;
++                    v.resize(count, 0);
++                    v.into_boxed_slice()
++                }
++            }
++        } else {
++            let mut v = Vec::<u64>::new();
++            v.try_reserve_exact(count)
++                .map_err(|_| crate::DeviceError::OutOfMemory)?;
++            v.resize(count, 0);
++            v.into_boxed_slice()
++        };
+         let ptr = core::ptr::NonNull::new(words.as_mut_ptr().cast::<u8>())
+             .ok_or(crate::DeviceError::Unexpected)?;
+         let mut guard = buffer.mapping.lock();
+         if guard.is_some() {
++            if arm_uwp
++                && buffer.usage.contains(wgt::BufferUses::MAP_READ)
++                && words.len() >= REUSABLE_MAP_READ_MIN_WORDS
++            {
++                let mut slot = self.readback_map_words.lock();
++                if slot.as_ref().is_none_or(|b| words.len() > b.len()) {
++                    *slot = Some(words);
++                }
++            }
+             return Err(crate::DeviceError::Unexpected);
+         }
+         *guard = Some(ShadowMapping { range, words });
+@@ -571,10 +690,21 @@ impl NativeDevice {
+     }
+ 
+     pub(super) fn unmap_buffer_shadow(&self, buffer: &NativeBuffer) -> Result<()> {
+-        if self.raw_device().as_raw() != buffer.owner.as_raw()
+-            || buffer.mapping.lock().take().is_none()
+-        {
++        if self.raw_device().as_raw() != buffer.owner.as_raw() {
++            return Err(Error::from_hresult(E_INVALIDARG));
++        }
++        let Some(shadow) = buffer.mapping.lock().take() else {
+             return Err(Error::from_hresult(E_INVALIDARG));
++        };
++        const REUSABLE_MAP_READ_MIN_WORDS: usize = 256 * 1024;
++        if cfg!(all(target_arch = "arm", target_vendor = "uwp"))
++            && buffer.usage.contains(wgt::BufferUses::MAP_READ)
++            && shadow.words.len() >= REUSABLE_MAP_READ_MIN_WORDS
++        {
++            let mut slot = self.readback_map_words.lock();
++            if slot.as_ref().is_none_or(|b| shadow.words.len() > b.len()) {
++                *slot = Some(shadow.words);
++            }
+         }
+         Ok(())
+     }
+@@ -668,9 +798,14 @@ impl NativeDevice {
+                 if copied {
+                     continue;
+                 }
+-                let bytes = self.read_byte_buffer(buffer, start, length)?;
+-                unsafe {
+-                    core::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, length);
++                if cfg!(all(target_arch = "arm", target_vendor = "uwp")) {
++                    let destination = unsafe { core::slice::from_raw_parts_mut(pointer, length) };
++                    self.read_byte_buffer_into(buffer, start, destination)?;
++                } else {
++                    let bytes = self.read_byte_buffer(buffer, start, length)?;
++                    unsafe {
++                        core::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, length);
++                    }
+                 }
+             }
+         }
+@@ -839,6 +974,131 @@ impl NativeDevice {
+         })
+     }
+ 
++    /// Blocking chunked readback directly into caller-owned memory using a bounded
++    /// staging buffer (at most 1 MiB) so large MAP_READ transfers do not allocate
++    /// full-frame staging buffers or temporary Vec copies.
++    fn read_byte_buffer_into(
++        &self,
++        buffer: &NativeBuffer,
++        offset: u64,
++        destination: &mut [u8],
++    ) -> Result<()> {
++        const MAX_STAGING_CHUNK: u32 = 1024 * 1024;
++        let (start, end) = self.checked_buffer_range(buffer, offset, destination.len())?;
++        if start == end {
++            return Ok(());
++        }
++        let total = end - start;
++        let chunk_width = total.min(MAX_STAGING_CHUNK);
++        let staging = {
++            let mut cache = self.buffer_readback_staging.lock();
++            if let Some((cached_width, ref buf)) = *cache {
++                if cached_width >= chunk_width {
++                    buf.clone()
++                } else {
++                    *cache = None;
++                    let alloc_width = MAX_STAGING_CHUNK;
++                    let desc = D3D11_BUFFER_DESC {
++                        ByteWidth: alloc_width,
++                        Usage: D3D11_USAGE_STAGING,
++                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
++                        ..Default::default()
++                    };
++                    let mut created = None;
++                    let create_result = unsafe {
++                        self.raw_device()
++                            .CreateBuffer(&desc, None, Some(&mut created))
++                    };
++                    if let Err(error) = create_result {
++                        if error.code().0 == E_OUTOFMEMORY.0 {
++                            unsafe {
++                                self.immediate_context().Flush();
++                                self.raw_device()
++                                    .CreateBuffer(&desc, None, Some(&mut created))?;
++                            }
++                        } else {
++                            return Err(error);
++                        }
++                    }
++                    let buf = created.ok_or_else(|| Error::from_hresult(E_FAIL))?;
++                    *cache = Some((alloc_width, buf.clone()));
++                    buf
++                }
++            } else {
++                let alloc_width = MAX_STAGING_CHUNK;
++                let desc = D3D11_BUFFER_DESC {
++                    ByteWidth: alloc_width,
++                    Usage: D3D11_USAGE_STAGING,
++                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
++                    ..Default::default()
++                };
++                let mut created = None;
++                let create_result = unsafe {
++                    self.raw_device()
++                        .CreateBuffer(&desc, None, Some(&mut created))
++                };
++                if let Err(error) = create_result {
++                    if error.code().0 == E_OUTOFMEMORY.0 {
++                        unsafe {
++                            self.immediate_context().Flush();
++                            self.raw_device()
++                                .CreateBuffer(&desc, None, Some(&mut created))?;
++                        }
++                    } else {
++                        return Err(error);
++                    }
++                }
++                let buf = created.ok_or_else(|| Error::from_hresult(E_FAIL))?;
++                *cache = Some((alloc_width, buf.clone()));
++                buf
++            }
++        };
++        #[cfg(test)]
++        buffer
++            .last_readback_staging_size
++            .store(chunk_width, core::sync::atomic::Ordering::Relaxed);
++        let context = self.immediate_context();
++        let mut done = 0u32;
++        while done < total {
++            let chunk = (total - done).min(chunk_width);
++            let src_left = start + done;
++            let src_right = src_left + chunk;
++            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
++            unsafe {
++                context.CopySubresourceRegion(
++                    &staging,
++                    0,
++                    0,
++                    0,
++                    0,
++                    &buffer.raw,
++                    0,
++                    Some(&D3D11_BOX {
++                        left: src_left,
++                        right: src_right,
++                        top: 0,
++                        bottom: 1,
++                        front: 0,
++                        back: 1,
++                    }),
++                );
++                context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
++                if mapped.pData.is_null() {
++                    context.Unmap(&staging, 0);
++                    return Err(Error::from_hresult(E_FAIL));
++                }
++                core::ptr::copy_nonoverlapping(
++                    mapped.pData.cast::<u8>(),
++                    destination.as_mut_ptr().add(done as usize),
++                    chunk as usize,
++                );
++                context.Unmap(&staging, 0);
++            }
++            done += chunk;
++        }
++        Ok(())
++    }
++
+     /// Blocking diagnostic readback through a staging buffer.
+     #[allow(dead_code)]
+     pub(crate) fn read_byte_buffer(
+@@ -1233,3 +1493,130 @@ mod tests {
+         Ok(())
+     }
+ }
++
++#[cfg(test)]
++mod oom_context_diagnostic_tests {
++    use super::*;
++    use core::sync::atomic::AtomicUsize;
++
++    const OOM: i32 = 0x8007_000e_u32 as i32;
++
++    #[test]
++    fn compile_time_setting_and_target_gate_are_both_required() {
++        assert_eq!(
++            should_log_buffer_oom_context(true, BUFFER_OOM_CONTEXT_SETTING, OOM, OOM),
++            BUFFER_OOM_CONTEXT_SETTING == Some("1"),
++        );
++        assert!(!should_log_buffer_oom_context(
++            false,
++            BUFFER_OOM_CONTEXT_SETTING,
++            OOM,
++            OOM
++        ));
++    }
++
++    #[test]
++    fn diagnostic_requires_arm_uwp_opt_in_and_the_exact_oom_hresult() {
++        let logs = AtomicUsize::new(0);
++        assert!(!reserve_buffer_oom_context_log(
++            &logs,
++            false,
++            Some("1"),
++            OOM,
++            OOM
++        ));
++        assert!(!reserve_buffer_oom_context_log(&logs, true, None, OOM, OOM));
++        assert!(!reserve_buffer_oom_context_log(
++            &logs,
++            true,
++            Some("0"),
++            OOM,
++            OOM
++        ));
++        assert!(!reserve_buffer_oom_context_log(
++            &logs,
++            true,
++            Some("1"),
++            0x80004005_u32 as i32,
++            OOM
++        ));
++        assert_eq!(logs.load(core::sync::atomic::Ordering::Relaxed), 0);
++        assert!(reserve_buffer_oom_context_log(
++            &logs,
++            true,
++            Some("1"),
++            OOM,
++            OOM
++        ));
++    }
++
++    #[test]
++    fn each_allocation_stage_has_an_independent_log_budget() {
++        let cpu_shadow_logs = AtomicUsize::new(0);
++        let native_create_logs = AtomicUsize::new(0);
++        for _ in 0..BUFFER_OOM_CONTEXT_LOG_LIMIT {
++            assert!(reserve_buffer_oom_context_log(
++                &cpu_shadow_logs,
++                true,
++                Some("1"),
++                OOM,
++                OOM
++            ));
++        }
++        assert!(!reserve_buffer_oom_context_log(
++            &cpu_shadow_logs,
++            true,
++            Some("1"),
++            OOM,
++            OOM
++        ));
++        assert!(reserve_buffer_oom_context_log(
++            &native_create_logs,
++            true,
++            Some("1"),
++            OOM,
++            OOM
++        ));
++        assert_eq!(
++            cpu_shadow_logs.load(core::sync::atomic::Ordering::Relaxed),
++            BUFFER_OOM_CONTEXT_LOG_LIMIT
++        );
++        assert_eq!(
++            native_create_logs.load(core::sync::atomic::Ordering::Relaxed),
++            1
++        );
++    }
++
++    #[test]
++    fn diagnostic_logging_is_bounded_without_changing_later_outcomes() {
++        let logs = AtomicUsize::new(0);
++        for _ in 0..BUFFER_OOM_CONTEXT_LOG_LIMIT {
++            assert!(reserve_buffer_oom_context_log(
++                &logs,
++                true,
++                Some("1"),
++                OOM,
++                OOM
++            ));
++        }
++        assert!(!reserve_buffer_oom_context_log(
++            &logs,
++            true,
++            Some("1"),
++            OOM,
++            OOM
++        ));
++        assert_eq!(
++            logs.load(core::sync::atomic::Ordering::Relaxed),
++            BUFFER_OOM_CONTEXT_LOG_LIMIT
++        );
++        // A non-OOM result still returns its original error at the call site; it never spends budget.
++        assert!(!reserve_buffer_oom_context_log(
++            &logs,
++            true,
++            Some("1"),
++            0x80004005_u32 as i32,
++            OOM
++        ));
++    }
++}
+diff --git a/wgpu-hal/src/dx11/shader.rs b/wgpu-hal/src/dx11/shader.rs
+index d541a0400..355d1855a 100644
+--- a/wgpu-hal/src/dx11/shader.rs
++++ b/wgpu-hal/src/dx11/shader.rs
+@@ -37,6 +37,19 @@ impl ShaderProfile {
+             Self::Compute5_0 => PCSTR(c"cs_5_0".as_ptr().cast()),
+         }
+     }
++
++    #[allow(dead_code)]
++    fn target_name(self) -> &'static str {
++        match self {
++            Self::VertexLevel9_1 => "vs_4_0_level_9_1",
++            Self::PixelLevel9_1 => "ps_4_0_level_9_1",
++            Self::PixelLevel9_3 => "ps_4_0_level_9_3",
++            Self::Pixel4_1 => "ps_4_1",
++            Self::Vertex5_0 => "vs_5_0",
++            Self::Pixel5_0 => "ps_5_0",
++            Self::Compute5_0 => "cs_5_0",
++        }
++    }
+ }
+ 
+ #[derive(Clone, Copy, Default)]
+@@ -133,6 +146,284 @@ fn dynamic_d3d_compile() -> Option<D3DCompileFn> {
+     })
+ }
+ 
++#[allow(dead_code)]
++mod dxbc_disk_cache {
++    use alloc::{format, string::String, vec::Vec};
++    use core::sync::atomic::{AtomicU64, Ordering};
++    use std::collections::HashMap;
++    use std::path::{Path, PathBuf};
++    use std::sync::{Mutex, OnceLock};
++
++    const CACHE_MAGIC: &[u8; 8] = b"HDXBC001";
++    const CACHE_KEY_DOMAIN: &[u8] = b"horizon-dx11-dxbc-v1\0";
++    const CACHE_HEADER_LEN: usize = 8 + 32 + 32 + 4;
++    const MAX_CACHED_DXBC_BYTES: usize = 16 * 1024 * 1024;
++    const MAX_MEMORY_ENTRIES: usize = 256;
++
++    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
++    static MEM_CACHE: OnceLock<Mutex<HashMap<[u8; 32], Vec<u8>>>> = OnceLock::new();
++
++    const SHA256_K: [u32; 64] = [
++        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
++    ];
++
++    pub(super) struct Sha256 {
++        state: [u32; 8],
++        buf: [u8; 64],
++        buf_len: usize,
++        total_bytes: u64,
++    }
++
++    impl Sha256 {
++        pub(super) fn new() -> Self {
++            Self {
++                state: [
++                    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
++                    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
++                ],
++                buf: [0u8; 64],
++                buf_len: 0,
++                total_bytes: 0,
++            }
++        }
++
++        pub(super) fn update(&mut self, mut data: &[u8]) {
++            self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
++            if self.buf_len > 0 {
++                let take = (64 - self.buf_len).min(data.len());
++                self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
++                self.buf_len += take;
++                data = &data[take..];
++                if self.buf_len == 64 {
++                    let block = self.buf;
++                    self.compress(&block);
++                    self.buf_len = 0;
++                }
++            }
++            while data.len() >= 64 {
++                let mut block = [0u8; 64];
++                block.copy_from_slice(&data[..64]);
++                self.compress(&block);
++                data = &data[64..];
++            }
++            if !data.is_empty() {
++                self.buf[..data.len()].copy_from_slice(data);
++                self.buf_len = data.len();
++            }
++        }
++
++        pub(super) fn finalize(mut self) -> [u8; 32] {
++            let bit_len = self.total_bytes.wrapping_mul(8);
++            self.buf[self.buf_len] = 0x80;
++            self.buf_len += 1;
++            if self.buf_len > 56 {
++                self.buf[self.buf_len..64].fill(0);
++                let block = self.buf;
++                self.compress(&block);
++                self.buf_len = 0;
++            }
++            self.buf[self.buf_len..56].fill(0);
++            self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
++            let block = self.buf;
++            self.compress(&block);
++            let mut out = [0u8; 32];
++            for (i, word) in self.state.iter().enumerate() {
++                out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
++            }
++            out
++        }
++
++        fn compress(&mut self, block: &[u8; 64]) {
++            let mut w = [0u32; 64];
++            for i in 0..16 {
++                w[i] = u32::from_be_bytes([
++                    block[i * 4],
++                    block[i * 4 + 1],
++                    block[i * 4 + 2],
++                    block[i * 4 + 3],
++                ]);
++            }
++            for i in 16..64 {
++                let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
++                let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
++                w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
++            }
++            let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
++            for i in 0..64 {
++                let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
++                let ch = (e & f) ^ ((!e) & g);
++                let temp1 = h
++                    .wrapping_add(s1)
++                    .wrapping_add(ch)
++                    .wrapping_add(SHA256_K[i])
++                    .wrapping_add(w[i]);
++                let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
++                let maj = (a & b) ^ (a & c) ^ (b & c);
++                let temp2 = s0.wrapping_add(maj);
++                h = g;
++                g = f;
++                f = e;
++                e = d.wrapping_add(temp1);
++                d = c;
++                c = b;
++                b = a;
++                a = temp1.wrapping_add(temp2);
++            }
++            self.state[0] = self.state[0].wrapping_add(a);
++            self.state[1] = self.state[1].wrapping_add(b);
++            self.state[2] = self.state[2].wrapping_add(c);
++            self.state[3] = self.state[3].wrapping_add(d);
++            self.state[4] = self.state[4].wrapping_add(e);
++            self.state[5] = self.state[5].wrapping_add(f);
++            self.state[6] = self.state[6].wrapping_add(g);
++            self.state[7] = self.state[7].wrapping_add(h);
++        }
++    }
++
++    pub(super) fn sha256(bytes: &[u8]) -> [u8; 32] {
++        let mut hasher = Sha256::new();
++        hasher.update(bytes);
++        hasher.finalize()
++    }
++
++    pub(super) fn compute_key(profile_name: &str, entry: &str, flags: u32, source: &str) -> [u8; 32] {
++        let mut hasher = Sha256::new();
++        hasher.update(CACHE_KEY_DOMAIN);
++        hasher.update(profile_name.as_bytes());
++        hasher.update(b"\0");
++        hasher.update(entry.as_bytes());
++        hasher.update(b"\0");
++        hasher.update(&flags.to_le_bytes());
++        hasher.update(&(source.len() as u64).to_le_bytes());
++        hasher.update(source.as_bytes());
++        hasher.finalize()
++    }
++
++    fn key_hex(key: &[u8; 32]) -> String {
++        let mut out = String::with_capacity(64);
++        for b in key {
++            out.push_str(&format!("{b:02x}"));
++        }
++        out
++    }
++
++    fn cache_dir() -> Option<PathBuf> {
++        let home = std::env::var_os("HORIZON_HOME")?;
++        if home.is_empty() {
++            return None;
++        }
++        Some(PathBuf::from(home).join("dx11-shader-cache-v1"))
++    }
++
++    pub(super) fn encode_entry(key: &[u8; 32], payload: &[u8]) -> Option<Vec<u8>> {
++        if payload.is_empty() || payload.len() > MAX_CACHED_DXBC_BYTES {
++            return None;
++        }
++        let payload_hash = sha256(payload);
++        let mut out = Vec::with_capacity(CACHE_HEADER_LEN + payload.len());
++        out.extend_from_slice(CACHE_MAGIC);
++        out.extend_from_slice(key);
++        out.extend_from_slice(&payload_hash);
++        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
++        out.extend_from_slice(payload);
++        Some(out)
++    }
++
++    pub(super) fn decode_entry(expected_key: &[u8; 32], raw: &[u8]) -> Option<Vec<u8>> {
++        if raw.len() <= CACHE_HEADER_LEN {
++            return None;
++        }
++        if &raw[0..8] != CACHE_MAGIC {
++            return None;
++        }
++        if &raw[8..40] != expected_key {
++            return None;
++        }
++        let stored_hash = &raw[40..72];
++        let payload_len = u32::from_le_bytes([raw[72], raw[73], raw[74], raw[75]]) as usize;
++        if payload_len == 0 || payload_len > MAX_CACHED_DXBC_BYTES {
++            return None;
++        }
++        if raw.len() != CACHE_HEADER_LEN + payload_len {
++            return None;
++        }
++        let payload = &raw[CACHE_HEADER_LEN..];
++        if sha256(payload) != stored_hash {
++            return None;
++        }
++        Some(payload.to_vec())
++    }
++
++    pub(super) fn load_from_dir(dir: &Path, key: &[u8; 32]) -> Option<Vec<u8>> {
++        let path = dir.join(format!("{}.dxbc", key_hex(key)));
++        let raw = std::fs::read(&path).ok()?;
++        let decoded = decode_entry(key, &raw);
++        if decoded.is_none() {
++            let _ = std::fs::remove_file(&path);
++        }
++        decoded
++    }
++
++    pub(super) fn store_in_dir(dir: &Path, key: &[u8; 32], payload: &[u8]) {
++        let Some(encoded) = encode_entry(key, payload) else {
++            return;
++        };
++        if std::fs::create_dir_all(dir).is_err() {
++            return;
++        }
++        let hex = key_hex(key);
++        let final_path = dir.join(format!("{hex}.dxbc"));
++        if final_path.is_file() {
++            return;
++        }
++        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
++        let tmp_path = dir.join(format!("{hex}.{}.{seq}.tmp", std::process::id()));
++        if std::fs::write(&tmp_path, &encoded).is_err() {
++            let _ = std::fs::remove_file(&tmp_path);
++            return;
++        }
++        if std::fs::rename(&tmp_path, &final_path).is_err() {
++            let _ = std::fs::remove_file(&tmp_path);
++        }
++    }
++
++    pub(super) fn load(key: &[u8; 32]) -> Option<Vec<u8>> {
++        let map = MEM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
++        if let Ok(guard) = map.lock() {
++            if let Some(hit) = guard.get(key) {
++                return Some(hit.clone());
++            }
++        }
++        let dir = cache_dir()?;
++        let bytes = load_from_dir(&dir, key)?;
++        if let Ok(mut guard) = map.lock() {
++            if guard.len() < MAX_MEMORY_ENTRIES {
++                guard.insert(*key, bytes.clone());
++            }
++        }
++        Some(bytes)
++    }
++
++    pub(super) fn store(key: &[u8; 32], payload: &[u8]) {
++        let map = MEM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
++        if let Ok(mut guard) = map.lock() {
++            if guard.len() < MAX_MEMORY_ENTRIES {
++                guard.insert(*key, payload.to_vec());
++            }
++        }
++        if let Some(dir) = cache_dir() {
++            store_in_dir(&dir, key, payload);
++        }
++    }
++}
++
+ /// Compile HLSL in memory to DXBC without file access or include handlers.
+ ///
+ /// This does not translate WGSL or validate WebGPU capabilities.
+@@ -142,10 +433,22 @@ pub(crate) fn compile_hlsl(
+     entry: &str,
+     profile: ShaderProfile,
+ ) -> Result<Vec<u8>, ShaderCompileError> {
+-    let entry = CString::new(entry).map_err(|_| ShaderCompileError {
++    let entry_cstr = CString::new(entry).map_err(|_| ShaderCompileError {
+         code: E_INVALIDARG.0,
+         message: String::from("shader entry point contains a NUL byte"),
+     })?;
++    #[cfg(all(target_arch = "arm", target_vendor = "uwp"))]
++    let cache_key = dxbc_disk_cache::compute_key(
++        profile.target_name(),
++        entry,
++        D3DCOMPILE_ENABLE_STRICTNESS,
++        source,
++    );
++    #[cfg(all(target_arch = "arm", target_vendor = "uwp"))]
++    if let Some(cached) = dxbc_disk_cache::load(&cache_key) {
++        return Ok(cached);
++    }
++    let entry = entry_cstr;
+     let mut code = None;
+     let mut messages = None;
+     #[cfg(not(target_vendor = "uwp"))]
+@@ -214,6 +517,8 @@ pub(crate) fn compile_hlsl(
+             message: String::from("compiler returned empty shader bytecode"),
+         });
+     }
++    #[cfg(all(target_arch = "arm", target_vendor = "uwp"))]
++    dxbc_disk_cache::store(&cache_key, bytes);
+     Ok(bytes.to_vec())
+ }
+ 
+diff --git a/wgpu-hal/src/dx11/device.rs b/wgpu-hal/src/dx11/device.rs
+index 4803d4b7a..3a8651628 100644
+--- a/wgpu-hal/src/dx11/device.rs
++++ b/wgpu-hal/src/dx11/device.rs
+@@ -1,5 +1,5 @@
+ //! Native DXGI adapter and D3D11 device ownership for the experimental FL9_1 HAL.
+-use alloc::{string::String, vec::Vec};
++use alloc::{boxed::Box, string::String, vec::Vec};
+ use parking_lot::{Mutex, MutexGuard};
+ use windows::{
+     core::{Error, Interface, Result},
+@@ -8,12 +8,13 @@ use windows::{
+         Graphics::{
+             Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL},
+             Direct3D11::{
+-                D3D11CreateDevice, ID3D11Asynchronous, ID3D11Device, ID3D11DeviceContext,
+-                ID3D11InfoQueue, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG,
+-                D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_SDK_VERSION,
++                D3D11CreateDevice, ID3D11Asynchronous, ID3D11Buffer, ID3D11Device,
++                ID3D11DeviceContext, ID3D11InfoQueue, ID3D11Texture2D,
++                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG, D3D11_QUERY_DESC,
++                D3D11_QUERY_EVENT, D3D11_SDK_VERSION,
+             },
+             Dxgi::{
+-                IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
++                Common::DXGI_FORMAT, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
+                 DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
+             },
+         },
+@@ -215,6 +216,9 @@ impl NativeAdapter {
+             raw,
+             immediate: Mutex::new(immediate),
+             idle_query: Mutex::new(Some(idle_query)),
++            readback_staging: Mutex::new(None),
++            buffer_readback_staging: Mutex::new(None),
++            readback_map_words: Mutex::new(None),
+             level,
+             timestamp_frequency,
+             debug_info_queue,
+@@ -234,6 +238,9 @@ pub struct NativeDevice {
+     raw: ID3D11Device,
+     immediate: Mutex<ID3D11DeviceContext>,
+     pub(super) idle_query: Mutex<Option<ID3D11Asynchronous>>,
++    pub(super) readback_staging: Mutex<Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)>>,
++    pub(super) buffer_readback_staging: Mutex<Option<(u32, ID3D11Buffer)>>,
++    pub(super) readback_map_words: Mutex<Option<Box<[u64]>>>,
+     level: FeatureLevel,
+     timestamp_frequency: Option<u64>,
+     #[cfg_attr(not(test), allow(dead_code))]

@@ -54,6 +54,10 @@ FIXED_WGPU_PATCH_VERSIONS = ("0.1.11", "0.1.12", *NOV20_PATCHES)
 FIXED_WGPU_ARCHIVE_SHA256 = "8de8795116083533812728a855144a5f5e229d0562ef07990393bc5124c48c2e"
 HDR_WGPU_PATCH_PATH = "patches/wgpu-dx11/dx12-uwp-hdr-surface.patch"
 HDR_WGPU_PATCH_SHA256 = "4c31f9349e28d294fa6d1663a6c4d3cacc134a9a4c8b1e2aea63688230e0c934"
+ARM_LUMIA_WGPU_PATCH_PATH = "patches/wgpu-dx11/arm32-lumia-g1-g2-g3.patch"
+ARM_LUMIA_WGPU_PATCH_SHA256 = "579e5ed7194d6855b1f5c78e6acd2231bf3bcea9ab05d737a9e097c2215811f9"
+ARM_LUMIA_HORIZON_PATCH_PATH = "patches/nightly-2026-11-20/arm32-lumia-g2-g5.patch"
+ARM_LUMIA_HORIZON_PATCH_SHA256 = "8ae499e18e23ac6979d553633c64b9b2f1533910a0d5a62c095bf4901b974c4a"
 WGPU_PATCH_PATH = "patches/wgpu-dx11/reuse-upload-buffer-shadow.patch"
 WGPU_PATCH_SHA256 = "ee0a57e971221a3b705ca8434b67ea2f2909fb8b3b21444163e0bf5be44046e4"
 PATCH_PATHS = {
@@ -188,6 +192,15 @@ def client_archive(revision, host_artifacts=None, wgpu_archive=None, wasm_inputs
                 if digest(hdr_patch) != HDR_WGPU_PATCH_SHA256:
                     raise ValueError("The HDR wgpu patch does not match its pinned SHA-256")
                 wgpu_inputs.append(("dx12-uwp-hdr-surface.patch", hdr_patch))
+            if narrator:
+                arm_wgpu_patch = git("show", f"{revision}:{ARM_LUMIA_WGPU_PATCH_PATH}")
+                if digest(arm_wgpu_patch) != ARM_LUMIA_WGPU_PATCH_SHA256:
+                    raise ValueError("The ARM32 Lumia wgpu patch does not match its pinned SHA-256")
+                wgpu_inputs.append(("arm32-lumia-g1-g2-g3.patch", arm_wgpu_patch))
+                arm_horizon_patch = git("show", f"{revision}:{ARM_LUMIA_HORIZON_PATCH_PATH}")
+                if digest(arm_horizon_patch) != ARM_LUMIA_HORIZON_PATCH_SHA256:
+                    raise ValueError("The ARM32 Lumia Horizon patch does not match its pinned SHA-256")
+                wgpu_inputs.append(("arm32-lumia-g2-g5.patch", arm_horizon_patch))
             for name, data in wgpu_inputs:
                 item = zipfile.ZipInfo(f"uwp/wgpu-dx11/{name}", (1980, 1, 1, 0, 0, 0))
                 item.external_attr = 0o100644 << 16

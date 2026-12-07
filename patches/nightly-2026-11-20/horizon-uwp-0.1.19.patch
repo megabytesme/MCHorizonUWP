@@ -6669,14 +6669,12 @@ index 190fb30d80531e835a23323c8d722cd6c2e19679..f4c3bfcbdea3a0ed581a46b16d79efaf
          let sets = ids
              .into_iter()
 diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
-index ade121700..ee0325d80 100644
 --- a/crates/horizon-client-render/src/gfx.rs
 +++ b/crates/horizon-client-render/src/gfx.rs
-@@ -170,6 +170,32 @@ fn entity_pipeline_factory<'a>(
-     entity_vertex: &'a [Option<wgpu::VertexBufferLayout<'a>>],
+@@ -171,6 +171,32 @@
      frame_format: wgpu::TextureFormat,
      linear: bool,
-+) -> impl Fn(EntityPipelineOptions<'_>) -> wgpu::RenderPipeline + Copy + 'a {
+ ) -> impl Fn(EntityPipelineOptions<'_>) -> wgpu::RenderPipeline + Copy + 'a {
 +    entity_pipeline_factory_with(
 +        kept,
 +        entity_layout,
@@ -6702,10 +6700,11 @@ index ade121700..ee0325d80 100644
 +    depth_format: wgpu::TextureFormat,
 +    separate_alpha: bool,
 +    fl91: bool,
- ) -> impl Fn(EntityPipelineOptions<'_>) -> wgpu::RenderPipeline + Copy + 'a {
++) -> impl Fn(EntityPipelineOptions<'_>) -> wgpu::RenderPipeline + Copy + 'a {
      move |options| {
          let EntityPipelineOptions {
-@@ -184,6 +210,7 @@ fn entity_pipeline_factory<'a>(
+             label,
+@@ -184,6 +210,7 @@
              fragment,
              write_mask,
          } = options;
@@ -6713,7 +6712,7 @@ index ade121700..ee0325d80 100644
          kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
              label: Some(label),
              layout: Some(if clouds { cloud_layout } else { entity_layout }),
-@@ -198,7 +225,7 @@ fn entity_pipeline_factory<'a>(
+@@ -198,7 +225,7 @@
                  ..Default::default()
              },
              depth_stencil: Some(wgpu::DepthStencilState {
@@ -6722,7 +6721,7 @@ index ade121700..ee0325d80 100644
                  depth_write_enabled: Some(depth_write),
                  depth_compare: Some(compare),
                  stencil: Default::default(),
-@@ -209,12 +236,12 @@ fn entity_pipeline_factory<'a>(
+@@ -209,12 +236,12 @@
                  module: entity_shader,
                  entry_point: Some(fragment),
                  compilation_options: wgpu::PipelineCompilationOptions {
@@ -6737,7 +6736,7 @@ index ade121700..ee0325d80 100644
                      write_mask,
                  })],
              }),
-@@ -237,6 +264,8 @@ mod entity_outline;
+@@ -237,6 +264,8 @@
  #[cfg(any(test, feature = "test-support"))]
  #[doc(hidden)]
  pub mod entity_pixel_test;
@@ -6746,7 +6745,7 @@ index ade121700..ee0325d80 100644
  mod fluid;
  mod prepared_model;
  #[cfg(feature = "test-support")]
-@@ -364,6 +393,7 @@ pub struct SectionLists<'a> {
+@@ -364,6 +393,7 @@
      /// The flat draws' lists, where they are made.
      pub flat: Option<&'a flat::Flat>,
      multi_draw: bool,
@@ -6754,7 +6753,7 @@ index ade121700..ee0325d80 100644
      /// The pages' quad looks, bound beside them while the pack's pipelines take them.
      looks: Option<&'a looks::LookGroups>,
  }
-@@ -414,7 +444,18 @@ impl<'a> SectionLists<'a> {
+@@ -414,7 +444,18 @@
                  pass.multi_draw_indexed_indirect(indirect, offset, run as u32);
              } else {
                  for d in &draws[i..i + run] {
@@ -6774,7 +6773,7 @@ index ade121700..ee0325d80 100644
                  }
              }
              i += run;
-@@ -1407,6 +1448,7 @@ pub struct Renderer {
+@@ -1407,6 +1448,7 @@
      /// Set by the device's lost callback. wgpu reports nothing else when an
      /// operation fails on a lost device (no error scope sees it).
      device_lost: Arc<std::sync::atomic::AtomicBool>,
@@ -6782,7 +6781,7 @@ index ade121700..ee0325d80 100644
      pub config: wgpu::SurfaceConfiguration,
      solid: SolidPipeline,
      /// `solid` split in two passes for the world pass (terrain.wgsl's `opaque_quad`).
-@@ -1607,6 +1649,11 @@ pub struct Renderer {
+@@ -1607,6 +1649,11 @@
      /// The mipmap levels sampled (the Mipmap Levels option), at most `mip_levels - 1`.
      mipmaps: u32,
      terrain_layout: wgpu::BindGroupLayout,
@@ -6794,7 +6793,7 @@ index ade121700..ee0325d80 100644
      /// terrain.wgsl's `SPRITE_ARRAYS` and `SPRITE_SPLIT`, for a shader pack's terrain.
      terrain_sprites: [f64; 2],
      sprite_sampler: wgpu::Sampler,
-@@ -1744,6 +1791,7 @@ pub struct Renderer {
+@@ -1744,6 +1791,7 @@
      layout: crate::chunk::ColumnLayout,
      /// Resolution scale, FXAA and TAA (Horizon settings).
      world_post: world_post::Post,
@@ -6802,7 +6801,7 @@ index ade121700..ee0325d80 100644
      /// Frame generation (Horizon setting).
      frame_gen: frame_gen::FrameGen,
      /// The entities' texture atlas (`entity_group`'s), for frame generation's motion.
-@@ -1757,6 +1805,8 @@ pub struct Renderer {
+@@ -1757,6 +1805,8 @@
      output_caps: output::OutputCapabilities,
      /// An output that failed to apply, not tried again until something it needs changes.
      output_rejected: Option<output_apply::Rejected>,
@@ -6811,7 +6810,7 @@ index ade121700..ee0325d80 100644
      /// Since when Auto keeps HDR on through the display's loss of its report.
      auto_off_since: Option<std::time::Instant>,
      /// The output applied (`update_output`), with the frame every pipeline that draws it
-@@ -1955,7 +2005,20 @@ fn sprite_views(
+@@ -1955,7 +2005,20 @@
      textures: &[wgpu::Texture],
      unused: &wgpu::TextureView,
      mips: Option<u32>,
@@ -6832,7 +6831,7 @@ index ade121700..ee0325d80 100644
      (0..SPRITE_ARRAYS as usize)
          .map(|i| match textures.get(i) {
              Some(t) => t.create_view(&wgpu::TextureViewDescriptor {
-@@ -1983,6 +2046,19 @@ const SPRITE_NEAREST: wgpu::SamplerDescriptor<'static> = wgpu::SamplerDescriptor
+@@ -1983,6 +2046,19 @@
      anisotropy_clamp: 1,
      border_color: None,
  };
@@ -6852,7 +6851,7 @@ index ade121700..ee0325d80 100644
  /// The terrain sprites' sampler: LevelRenderer.chunkLayerSampler's linear one (clamped to the
  /// edge) in every Texture Filtering mode, with `anisotropy` samples when it is above 1 (wgpu
  /// then needs a linear mipmap filter too).
-@@ -2002,7 +2078,7 @@ fn sprite_sampler_descriptor(anisotropy: u16) -> wgpu::SamplerDescriptor<'static
+@@ -2002,7 +2078,7 @@
  fn sampler_anisotropy(bit: i32) -> u16 {
      1u16 << bit.clamp(0, 4)
  }
@@ -6861,7 +6860,7 @@ index ade121700..ee0325d80 100644
  #[allow(clippy::too_many_arguments)]
  fn terrain_group(
      device: &wgpu::Device,
-@@ -2014,11 +2090,37 @@ fn terrain_group(
+@@ -2014,11 +2090,37 @@
      lightmap: &wgpu::TextureView,
      lightmap_sampler: &wgpu::Sampler,
      emission_thresholds: &wgpu::TextureView,
@@ -6899,7 +6898,7 @@ index ade121700..ee0325d80 100644
      device.create_bind_group(&wgpu::BindGroupDescriptor {
          label: Some(label),
          layout,
-@@ -2347,6 +2449,7 @@ impl Renderer {
+@@ -2347,6 +2449,7 @@
              device,
              queue,
              device_lost,
@@ -6907,7 +6906,7 @@ index ade121700..ee0325d80 100644
              configured,
          } = match previous {
              // Reload resources on the same device; replacing live Vulkan
-@@ -2374,6 +2477,7 @@ impl Renderer {
+@@ -2374,6 +2477,7 @@
                      device: renderer.device.clone(),
                      queue: renderer.queue.clone(),
                      device_lost: renderer.device_lost.clone(),
@@ -6915,7 +6914,7 @@ index ade121700..ee0325d80 100644
                      configured: None,
                  }
              }
-@@ -2382,6 +2486,13 @@ impl Renderer {
+@@ -2382,6 +2486,13 @@
                  open_device(&window, offscreen, api, request.needs(layers)).await?
              }
          };
@@ -6929,7 +6928,7 @@ index ade121700..ee0325d80 100644
          // Computed once: the sprite arrays, the shaders' constants and the
          // shader pack atlas all cut the sprites by it.
          let split = check_layers(&adapter, layers)?;
-@@ -2405,7 +2516,7 @@ impl Renderer {
+@@ -2405,7 +2516,7 @@
              (None, _) => None,
          };
          let (config, present_modes, hdr_output) = if let Some((config, caps)) = configured {
@@ -6938,7 +6937,7 @@ index ade121700..ee0325d80 100644
              if previous.is_none() {
                  log::info!(
                      "Horizon renderer: HDR output {}",
-@@ -2425,10 +2536,14 @@ impl Renderer {
+@@ -2425,10 +2536,14 @@
                  present_mode: wgpu::PresentMode::Immediate,
                  desired_maximum_frame_latency: 2,
                  alpha_mode: wgpu::CompositeAlphaMode::Opaque,
@@ -6955,7 +6954,7 @@ index ade121700..ee0325d80 100644
              // Only where one is named: splitscreen's views draw offscreen too.
              if let Some(output) = hdr_output
                  && previous.is_none()
-@@ -2463,9 +2578,16 @@ impl Renderer {
+@@ -2463,9 +2578,16 @@
          };
          output_caps.log_missing_hdr_frame(previous.is_none());
          let frame = output::resolve_frame(settings, request, output_caps, display, config.format);
@@ -6975,7 +6974,11 @@ index ade121700..ee0325d80 100644
          if previous.is_none() {
              startup_step(format_args!("creating the pipelines"));
          }
-@@ -2487,7 +2609,11 @@ impl Renderer {
+@@ -2484,10 +2606,15 @@
+         );
+         let pipelines_step = crate::spans::startup::step("renderer.pipelines_textures");
+         let terrain_step = crate::spans::startup::step("renderer.terrain_pipelines");
++        crate::spans::startup::mark("renderer.terrain_pipelines.begin");
          let gpu_timer = timing::GpuTimer::new(&device, &queue);
          let shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
              label: Some("Horizon terrain"),
@@ -6988,7 +6991,7 @@ index ade121700..ee0325d80 100644
          });
          let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
              binding,
-@@ -2504,35 +2630,85 @@ impl Renderer {
+@@ -2504,35 +2631,85 @@
              ("SPRITE_ARRAYS", f64::from(sprite_arrays)),
              ("SPRITE_SPLIT", f64::from(split)),
          ];
@@ -7081,7 +7084,7 @@ index ade121700..ee0325d80 100644
              }),
              Some(wgpu::VertexBufferLayout {
                  array_stride: 16,
-@@ -2540,14 +2716,47 @@ impl Renderer {
+@@ -2540,14 +2717,47 @@
                  attributes: &instance_attributes,
              }),
          ];
@@ -7130,7 +7133,7 @@ index ade121700..ee0325d80 100644
          // The solid terrain's fragment constants without HDR output's lighting, for the
          // frames HDR is off (`SolidPipeline`).
          let plain_constants = [
-@@ -2572,10 +2781,14 @@ impl Renderer {
+@@ -2572,10 +2782,14 @@
                               samples: u32| {
              let mut constants = constants.to_vec();
              // The debug crosshair draws with the HUD, in gamma.
@@ -7149,7 +7152,7 @@ index ade121700..ee0325d80 100644
              let desc = wgpu::RenderPipelineDescriptor {
                  label: Some(label),
                  layout: Some(layout),
-@@ -2591,7 +2804,7 @@ impl Renderer {
+@@ -2591,7 +2805,7 @@
                      ..Default::default()
                  },
                  depth_stencil: Some(wgpu::DepthStencilState {
@@ -7158,7 +7161,7 @@ index ade121700..ee0325d80 100644
                      depth_write_enabled: Some(depth_write),
                      depth_compare: Some(if depth_test {
                          wgpu::CompareFunction::GreaterEqual
-@@ -2791,7 +3004,7 @@ impl Renderer {
+@@ -2791,7 +3005,7 @@
              "Sky",
              "vs_sky",
              "fs_sky",
@@ -7167,7 +7170,7 @@ index ade121700..ee0325d80 100644
              tri,
              None,
              false,
-@@ -2802,7 +3015,7 @@ impl Renderer {
+@@ -2802,7 +3016,7 @@
              "Sky base",
              "vs_sky",
              "fs_sky_base",
@@ -7176,7 +7179,7 @@ index ade121700..ee0325d80 100644
              tri,
              None,
              false,
-@@ -2815,19 +3028,22 @@ impl Renderer {
+@@ -2815,19 +3029,22 @@
              step_mode: wgpu::VertexStepMode::Vertex,
              attributes: &sunrise_attributes,
          })];
@@ -7184,12 +7187,6 @@ index ade121700..ee0325d80 100644
 -            color: wgpu::BlendComponent {
 -                src_factor: wgpu::BlendFactor::SrcAlpha,
 -                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
--                operation: wgpu::BlendOperation::Add,
--            },
--            // The sky's HDR alpha is the destination's; the fan only tints it.
--            alpha: wgpu::BlendComponent {
--                src_factor: wgpu::BlendFactor::Zero,
--                dst_factor: wgpu::BlendFactor::One,
 -                operation: wgpu::BlendOperation::Add,
 +        let sunrise_blend = fl91::couple_blend(
 +            wgpu::BlendState {
@@ -7205,13 +7202,19 @@ index ade121700..ee0325d80 100644
 +                    operation: wgpu::BlendOperation::Add,
 +                },
              },
+-            // The sky's HDR alpha is the destination's; the fan only tints it.
+-            alpha: wgpu::BlendComponent {
+-                src_factor: wgpu::BlendFactor::Zero,
+-                dst_factor: wgpu::BlendFactor::One,
+-                operation: wgpu::BlendOperation::Add,
+-            },
 -        };
 +            fl91_caps.separate_alpha,
 +        );
          let sunrise_pipeline = pipeline(
              "Sunrise fan",
              "vs_sunrise",
-@@ -2843,13 +3059,15 @@ impl Renderer {
+@@ -2843,13 +3060,15 @@
              "Dark disc",
              "vs_sky",
              "fs_dark_disc",
@@ -7228,7 +7231,7 @@ index ade121700..ee0325d80 100644
          let depth_reset = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
              label: Some("Hand depth reset"),
              layout: Some(&layout),
-@@ -2857,11 +3075,11 @@ impl Renderer {
+@@ -2857,11 +3076,11 @@
                  module: &shader,
                  entry_point: Some("vs_sky"),
                  compilation_options: Default::default(),
@@ -7242,7 +7245,7 @@ index ade121700..ee0325d80 100644
                  depth_write_enabled: Some(true),
                  depth_compare: Some(wgpu::CompareFunction::Always),
                  stencil: Default::default(),
-@@ -2872,7 +3090,7 @@ impl Renderer {
+@@ -2872,7 +3091,7 @@
                  module: &shader,
                  entry_point: Some("fs_depth_reset"),
                  compilation_options: wgpu::PipelineCompilationOptions {
@@ -7251,7 +7254,7 @@ index ade121700..ee0325d80 100644
                      ..Default::default()
                  },
                  targets: &[Some(wgpu::ColorTargetState {
-@@ -2888,7 +3106,7 @@ impl Renderer {
+@@ -2888,7 +3107,7 @@
              "Block outline",
              "vs_line",
              "fs_line",
@@ -7260,7 +7263,7 @@ index ade121700..ee0325d80 100644
              wgpu::PrimitiveTopology::TriangleStrip,
              None,
              true,
-@@ -2900,7 +3118,7 @@ impl Renderer {
+@@ -2900,7 +3119,7 @@
              "Block outline secondary",
              "vs_line",
              "fs_line",
@@ -7269,7 +7272,7 @@ index ade121700..ee0325d80 100644
              wgpu::PrimitiveTopology::TriangleStrip,
              None,
              false,
-@@ -2913,7 +3131,7 @@ impl Renderer {
+@@ -2913,7 +3132,7 @@
              "Debug lines opaque",
              "vs_debug_line",
              "fs_debug_line",
@@ -7278,7 +7281,7 @@ index ade121700..ee0325d80 100644
              wgpu::PrimitiveTopology::TriangleStrip,
              None,
              true,
-@@ -2924,7 +3142,7 @@ impl Renderer {
+@@ -2924,7 +3143,7 @@
              "Debug lines",
              "vs_debug_line",
              "fs_debug_line",
@@ -7287,7 +7290,7 @@ index ade121700..ee0325d80 100644
              wgpu::PrimitiveTopology::TriangleStrip,
              None,
              false,
-@@ -2935,7 +3153,7 @@ impl Renderer {
+@@ -2935,7 +3154,7 @@
              "Debug lines on top",
              "vs_debug_line",
              "fs_debug_line",
@@ -7296,7 +7299,7 @@ index ade121700..ee0325d80 100644
              wgpu::PrimitiveTopology::TriangleStrip,
              None,
              false,
-@@ -2951,7 +3169,7 @@ impl Renderer {
+@@ -2951,7 +3170,7 @@
                  "3d crosshair",
                  "vs_debug_line",
                  "fs_debug_line",
@@ -7305,8 +7308,13 @@ index ade121700..ee0325d80 100644
                  wgpu::PrimitiveTopology::TriangleStrip,
                  None,
                  false,
-@@ -2967,25 +3185,41 @@ impl Renderer {
+@@ -2964,31 +3183,51 @@
+         let debug_crosshair = hud_coverage.then(|| crosshair(true));
+         let overlay_crosshair =
+             (overlay_format != frame_format || linear_light).then(|| crosshair(false));
++        crate::spans::startup::mark("renderer.terrain_pipelines.end");
          drop(terrain_step);
++        let texture_stage = crate::spans::startup::step("renderer.texture_globals");
          let globals = device.create_buffer(&wgpu::BufferDescriptor {
              label: Some("Horizon globals"),
 -            size: std::mem::size_of::<Globals>() as u64,
@@ -7351,7 +7359,18 @@ index ade121700..ee0325d80 100644
              usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
              mapped_at_creation: false,
          });
-@@ -3004,48 +3238,107 @@ impl Renderer {
++        drop(texture_stage);
++        let texture_stage = crate::spans::startup::step("renderer.texture_prepare");
+         let prepared = match prepared {
+             Some(prepared) => prepared.resplit(layers, split),
+             None => PreparedTextures::with_split(
+@@ -3000,52 +3239,113 @@
+                 split,
+             ),
+         };
++        drop(texture_stage);
++        let texture_stage = crate::spans::startup::step("renderer.sprite_textures");
+         let mut mip_levels = 1;
          let gl = adapter.get_info().backend == wgpu::Backend::Gl;
          // Keep every colour layer's companion, split by the same device limit. Native
          // material stages read the first array; terrain packs stitch all of them.
@@ -7500,7 +7519,7 @@ index ade121700..ee0325d80 100644
              .sprites
              .into_iter()
              .enumerate()
-@@ -3074,46 +3367,62 @@ impl Renderer {
+@@ -3074,46 +3374,64 @@
                              | wgpu::TextureUsages::COPY_DST
                              // Shader packs' atlas copies them (pack_atlas.rs).
                              | wgpu::TextureUsages::COPY_SRC
@@ -7562,6 +7581,8 @@ index ade121700..ee0325d80 100644
 +                emission_stats,
 +            )
 +        };
++        drop(texture_stage);
++        let texture_stage = crate::spans::startup::step("renderer.texture_bindings");
          let active_layer_words = animations.active_layer_words();
 -        let sprite_unused = device
 -            .create_texture(&wgpu::TextureDescriptor {
@@ -7596,7 +7617,7 @@ index ade121700..ee0325d80 100644
          let lightmap = device.create_texture(&wgpu::TextureDescriptor {
              label: Some("Lightmap"),
              size: wgpu::Extent3d {
-@@ -3135,8 +3444,6 @@ impl Renderer {
+@@ -3135,8 +3453,6 @@
              min_filter: wgpu::FilterMode::Linear,
              ..Default::default()
          });
@@ -7605,7 +7626,7 @@ index ade121700..ee0325d80 100644
          let group = terrain_group(
              &device,
              "Horizon terrain resources",
-@@ -3147,6 +3454,7 @@ impl Renderer {
+@@ -3147,6 +3463,7 @@
              &lightmap_view,
              &lightmap_sampler,
              &emission_stats.view,
@@ -7613,7 +7634,7 @@ index ade121700..ee0325d80 100644
          );
          let fluid_sampler = device.create_sampler(&fluid::SAMPLER);
          let fluid_group = terrain_group(
-@@ -3159,22 +3467,41 @@ impl Renderer {
+@@ -3159,22 +3476,41 @@
              &lightmap_view,
              &lightmap_sampler,
              &emission_stats.view,
@@ -7661,7 +7682,7 @@ index ade121700..ee0325d80 100644
          );
          let crosshair_group = terrain_group(
              &device,
-@@ -3186,6 +3513,7 @@ impl Renderer {
+@@ -3186,6 +3522,7 @@
              &lightmap_view,
              &lightmap_sampler,
              &emission_stats.view,
@@ -7669,7 +7690,7 @@ index ade121700..ee0325d80 100644
          );
          let mirror_group = terrain_group(
              &device,
-@@ -3197,16 +3525,15 @@ impl Renderer {
+@@ -3197,16 +3534,15 @@
              &lightmap_view,
              &lightmap_sampler,
              &emission_stats.view,
@@ -7689,9 +7710,12 @@ index ade121700..ee0325d80 100644
              mapped_at_creation: false,
          });
          let prepared_instance_capacity = 64;
-@@ -3229,36 +3556,49 @@ impl Renderer {
+@@ -3228,37 +3564,54 @@
+             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
              mapped_at_creation: false,
          });
++        drop(texture_stage);
++        let texture_stage = crate::spans::startup::step("renderer.shared_atlas");
          let (atlas_pixels, atlas_width, atlas_height) = hud_atlas;
 -        let limit = device.limits().max_texture_dimension_2d;
 -        if atlas_width.max(atlas_height) > limit {
@@ -7762,10 +7786,12 @@ index ade121700..ee0325d80 100644
 +            let atlas_view = atlas.create_view(&Default::default());
 +            (None, Some(atlas), atlas_view)
 +        };
++        drop(texture_stage);
++        let texture_stage = crate::spans::startup::step("renderer.glint_textures");
          // vanilla's `GlintSampler`: enchanted_glint_item as its own texture,
          // repeated per pixel (`clamp: false`), linear without mipmaps
          // (`blur: true`).
-@@ -3283,10 +3623,15 @@ impl Renderer {
+@@ -3283,10 +3636,15 @@
              glint_pixels,
          );
          let glint_view = glint_texture.create_view(&Default::default());
@@ -7783,7 +7809,7 @@ index ade121700..ee0325d80 100644
              mag_filter: wgpu::FilterMode::Linear,
              min_filter: wgpu::FilterMode::Linear,
              ..Default::default()
-@@ -3314,29 +3659,87 @@ impl Renderer {
+@@ -3314,29 +3672,91 @@
              glint_armor_pixels,
          );
          let glint_armor_view = glint_armor_texture.create_view(&Default::default());
@@ -7791,6 +7817,8 @@ index ade121700..ee0325d80 100644
 +        if guarded_reload && device_lost.load(std::sync::atomic::Ordering::Relaxed) {
 +            return Err("the graphics device was lost while rebuilding the renderer".into());
 +        }
++        drop(texture_stage);
++        crate::spans::startup::mark("renderer.hud.begin");
 +        let mut hud = HudRenderer::new_with_fl91(
              &device,
              overlay_format,
@@ -7805,12 +7833,19 @@ index ade121700..ee0325d80 100644
 +            tiled_atlas.clone(),
          )?;
 -        hud.atlas_texture = Some(atlas.clone());
++        crate::spans::startup::mark("renderer.hud.end");
 +        hud.atlas_texture = single_atlas_tex;
          let entity_step = crate::spans::startup::step("renderer.entity_pipelines");
++        crate::spans::startup::mark("renderer.entity_pipelines.begin");
          let entity_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
              label: Some("Horizon entities"),
 -            source: wgpu::ShaderSource::Wgsl(entity_shader().into()),
--        });
++            source: wgpu::ShaderSource::Wgsl(if fl91 {
++                include_str!("entity_fl91.wgsl").into()
++            } else {
++                entity_shader().into()
++            }),
+         });
 -        let static_entity_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
 -            label: Some("Horizon static block entities"),
 -            source: wgpu::ShaderSource::Wgsl(static_entity_shader().into()),
@@ -7818,12 +7853,7 @@ index ade121700..ee0325d80 100644
 -        let entity_bindings = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 -            label: Some("Entity bindings"),
 -            entries: &entity_binding_entries(),
-+            source: wgpu::ShaderSource::Wgsl(if fl91 {
-+                include_str!("entity_fl91.wgsl").into()
-+            } else {
-+                entity_shader().into()
-+            }),
-         });
+-        });
 +        let static_entity_shader = if fl91 {
 +            entity_shader.clone()
 +        } else {
@@ -7883,7 +7913,7 @@ index ade121700..ee0325d80 100644
          let static_entity_bindings =
              device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                  label: Some("Static block-entity transform"),
-@@ -3350,63 +3753,123 @@ impl Renderer {
+@@ -3350,63 +3770,125 @@
                      },
                  )],
              });
@@ -8044,7 +8074,9 @@ index ade121700..ee0325d80 100644
 +        {
 +            let mut mapped = static_entity_transform
 +                .get_mapped_range_mut(..)
-+                .map_err(|error| format!("could not map the static entity uniform buffer: {error}"))?;
++                .map_err(|error| {
++                    format!("could not map the static entity uniform buffer: {error}")
++                })?;
 +            mapped
 +                .slice(..static_entity_bytes.len())
 +                .copy_from_slice(static_entity_bytes);
@@ -8053,7 +8085,7 @@ index ade121700..ee0325d80 100644
          let static_entity_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
              label: Some("Static block-entity transform"),
              layout: &static_entity_bindings,
-@@ -3415,44 +3878,7 @@ impl Renderer {
+@@ -3415,44 +3897,7 @@
                  resource: static_entity_transform.as_entire_binding(),
              }],
          });
@@ -8099,7 +8131,7 @@ index ade121700..ee0325d80 100644
          let entity_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
              label: Some("Entity layout"),
              bind_group_layouts: &[Some(&entity_bindings)],
-@@ -3500,25 +3926,36 @@ impl Renderer {
+@@ -3500,25 +3945,36 @@
              usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
              mapped_at_creation: false,
          });
@@ -8140,7 +8172,7 @@ index ade121700..ee0325d80 100644
              &kept,
              &entity_layout,
              &cloud_layout,
-@@ -3526,6 +3963,9 @@ impl Renderer {
+@@ -3526,6 +3982,9 @@
              &entity_vertex,
              frame_format,
              linear_light,
@@ -8150,28 +8182,19 @@ index ade121700..ee0325d80 100644
          );
          let entity_pipeline = |label, cull_mode, depth_write, compare, bias, blend, clouds| {
              entity_pipeline_with(EntityPipelineOptions {
-@@ -3601,22 +4041,25 @@ impl Renderer {
-         // over it and the item would all but vanish (#7031, #7033).
-         let translucent_item_pipeline = entity_pipeline(
-             "Translucent items",
--            None,
+@@ -3608,15 +4067,18 @@
+             alpha_blend,
+             false,
+         );
+-        let cloud_pipeline = entity_pipeline(
+-            "Clouds",
+-            Some(wgpu::Face::Back),
 -            true,
 -            wgpu::CompareFunction::GreaterEqual,
 -            Default::default(),
 -            alpha_blend,
--            false,
--        );
--        let cloud_pipeline = entity_pipeline(
--            "Clouds",
--            Some(wgpu::Face::Back),
-+            None,
-             true,
-             wgpu::CompareFunction::GreaterEqual,
-             Default::default(),
-             alpha_blend,
 -            true,
-+            false,
-         );
+-        );
 +        let cloud_pipeline = entity_pipeline_with(EntityPipelineOptions {
 +            label: "Clouds",
 +            cull_mode: Some(wgpu::Face::Back),
@@ -8187,7 +8210,7 @@ index ade121700..ee0325d80 100644
          // RenderPipelines.TEXT_SEE_THROUGH: translucent, no depth test or
          // writes, culled like every world text pipeline (TEXT_SNIPPET keeps
          // RenderPipeline.Builder's default): a name tag or text display hides
-@@ -3652,11 +4095,14 @@ impl Renderer {
+@@ -3652,11 +4114,14 @@
              fragment: "fs_entity_unmarked",
              write_mask: wgpu::ColorWrites::ALL,
          });
@@ -8203,7 +8226,7 @@ index ade121700..ee0325d80 100644
          );
          // RenderPipelines.ENTITY_SOLID: a surface of an entity that is coplanar with
          // terrain wins the tie in vanilla (the boat's floor over the trapdoor on the
-@@ -3702,6 +4148,7 @@ impl Renderer {
+@@ -3702,6 +4167,7 @@
                  write_mask: wgpu::ColorWrites::ALL,
              })
          });
@@ -8211,7 +8234,7 @@ index ade121700..ee0325d80 100644
          let static_entity_pipeline =
              device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                  label: Some("Static block entities"),
-@@ -3714,7 +4161,7 @@ impl Renderer {
+@@ -3714,7 +4180,7 @@
                  },
                  primitive: wgpu::PrimitiveState::default(),
                  depth_stencil: Some(wgpu::DepthStencilState {
@@ -8220,7 +8243,7 @@ index ade121700..ee0325d80 100644
                      depth_write_enabled: Some(true),
                      depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                      stencil: Default::default(),
-@@ -3725,7 +4172,7 @@ impl Renderer {
+@@ -3725,7 +4191,7 @@
                      module: &static_entity_shader,
                      entry_point: Some("fs_entity_unmarked"),
                      compilation_options: wgpu::PipelineCompilationOptions {
@@ -8229,7 +8252,7 @@ index ade121700..ee0325d80 100644
                          ..Default::default()
                      },
                      targets: &[Some(wgpu::ColorTargetState {
-@@ -3773,6 +4220,25 @@ impl Renderer {
+@@ -3773,6 +4239,25 @@
              }),
          ];
          // BlendFunction.LIGHTNING: src alpha, one; no depth writes.
@@ -8255,7 +8278,7 @@ index ade121700..ee0325d80 100644
          let additive_descriptor = wgpu::RenderPipelineDescriptor {
              label: Some("Additive entities"),
              layout: Some(&entity_layout),
-@@ -3787,7 +4253,7 @@ impl Renderer {
+@@ -3787,7 +4272,7 @@
                  ..Default::default()
              },
              depth_stencil: Some(wgpu::DepthStencilState {
@@ -8264,7 +8287,7 @@ index ade121700..ee0325d80 100644
                  depth_write_enabled: Some(false),
                  depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                  stencil: Default::default(),
-@@ -3798,7 +4264,7 @@ impl Renderer {
+@@ -3798,7 +4283,7 @@
                  module: &entity_shader,
                  entry_point: Some("fs_celestial"),
                  compilation_options: wgpu::PipelineCompilationOptions {
@@ -8273,7 +8296,7 @@ index ade121700..ee0325d80 100644
                      ..Default::default()
                  },
                  targets: &[Some(wgpu::ColorTargetState {
-@@ -3845,18 +4311,27 @@ impl Renderer {
+@@ -3845,18 +4330,28 @@
              },
              ..additive_descriptor
          });
@@ -8288,6 +8311,7 @@ index ade121700..ee0325d80 100644
 +            fl91_caps.separate_alpha,
 +            fl91,
          );
++        crate::spans::startup::mark("renderer.entity_pipelines.end");
          drop(entity_step);
          // WorldBorderRenderer: misc/forcefield.png as a MipmappedTexture
          // (repeat, linear minification with mipmaps, nearest magnification).
@@ -8302,7 +8326,7 @@ index ade121700..ee0325d80 100644
          let forcefield_texture = device.create_texture_with_data(
              &queue,
              &wgpu::TextureDescriptor {
-@@ -3866,7 +4341,7 @@ impl Renderer {
+@@ -3866,7 +4361,7 @@
                      height: forcefield_size,
                      depth_or_array_layers: 1,
                  },
@@ -8311,7 +8335,7 @@ index ade121700..ee0325d80 100644
                  sample_count: 1,
                  dimension: wgpu::TextureDimension::D2,
                  format: wgpu::TextureFormat::Rgba8Unorm,
-@@ -3874,16 +4349,28 @@ impl Renderer {
+@@ -3874,16 +4369,28 @@
                  view_formats: &[],
              },
              wgpu::util::TextureDataOrder::LayerMajor,
@@ -8344,7 +8368,7 @@ index ade121700..ee0325d80 100644
              ..Default::default()
          });
          let border_uniform = device.create_buffer(&wgpu::BufferDescriptor {
-@@ -3964,11 +4451,31 @@ impl Renderer {
+@@ -3964,11 +4471,31 @@
          });
          let border_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
              label: Some("Horizon world border"),
@@ -8377,7 +8401,7 @@ index ade121700..ee0325d80 100644
          let border_pipeline = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
              label: Some("World border"),
              layout: Some(&border_layout),
-@@ -3987,7 +4494,7 @@ impl Renderer {
+@@ -3987,7 +4514,7 @@
                  ..Default::default()
              },
              depth_stencil: Some(wgpu::DepthStencilState {
@@ -8386,7 +8410,7 @@ index ade121700..ee0325d80 100644
                  depth_write_enabled: Some(true),
                  depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                  stencil: Default::default(),
-@@ -4002,23 +4509,12 @@ impl Renderer {
+@@ -4002,23 +4529,12 @@
                  module: &border_shader,
                  entry_point: Some("fs_border"),
                  compilation_options: wgpu::PipelineCompilationOptions {
@@ -8412,7 +8436,7 @@ index ade121700..ee0325d80 100644
                      write_mask: wgpu::ColorWrites::ALL,
                  })],
              }),
-@@ -4027,7 +4523,11 @@ impl Renderer {
+@@ -4027,7 +4543,11 @@
          });
          let screen_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
              label: Some("Horizon screen effects"),
@@ -8425,7 +8449,7 @@ index ade121700..ee0325d80 100644
          });
          let screen_attributes =
              wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x2,2=>Float32x4,3=>Float32x4];
-@@ -4036,18 +4536,21 @@ impl Renderer {
+@@ -4036,18 +4556,21 @@
              step_mode: wgpu::VertexStepMode::Vertex,
              attributes: &screen_attributes,
          })];
@@ -8433,11 +8457,6 @@ index ade121700..ee0325d80 100644
 -            color: wgpu::BlendComponent {
 -                src_factor: wgpu::BlendFactor::Zero,
 -                dst_factor: wgpu::BlendFactor::OneMinusSrc,
--                operation: wgpu::BlendOperation::Add,
--            },
--            alpha: wgpu::BlendComponent {
--                src_factor: wgpu::BlendFactor::Zero,
--                dst_factor: wgpu::BlendFactor::One,
 -                operation: wgpu::BlendOperation::Add,
 +        let vignette_blend = fl91::couple_blend(
 +            wgpu::BlendState {
@@ -8452,18 +8471,24 @@ index ade121700..ee0325d80 100644
 +                    operation: wgpu::BlendOperation::Add,
 +                },
              },
+-            alpha: wgpu::BlendComponent {
+-                src_factor: wgpu::BlendFactor::Zero,
+-                dst_factor: wgpu::BlendFactor::One,
+-                operation: wgpu::BlendOperation::Add,
+-            },
 -        };
 +            fl91_caps.separate_alpha,
 +        );
          // One per blend and `.png.mcmeta` sampling (screen_effects::SAMPLE_*):
          // the shader is specialised, so a pixel pays for none of the others.
          let screen_pipelines: [wgpu::RenderPipeline; 8] = std::array::from_fn(|i| {
-@@ -4125,12 +4628,12 @@ impl Renderer {
+@@ -4125,12 +4648,13 @@
              mapped_at_creation: false,
          });
          let static_entity_index_quads = 1 << 14;
 -        let static_entity_indices = Self::quad_indices(&device, static_entity_index_quads);
-+        let static_entity_indices = rt::query::try_quad_indices(&device, static_entity_index_quads)?;
++        let static_entity_indices =
++            rt::query::try_quad_indices(&device, static_entity_index_quads)?;
          let indirect_execution = adapter
              .get_downlevel_capabilities()
              .flags
@@ -8473,7 +8498,7 @@ index ade121700..ee0325d80 100644
          // Metal draws solid terrain in two passes (`split_solid`): meshes put all
          // their opaque quads first, so each pass draws its part in a run or two.
          crate::mesher::group_parts(adapter.get_info().backend == wgpu::Backend::Metal);
-@@ -4250,7 +4753,10 @@ impl Renderer {
+@@ -4250,7 +4774,10 @@
          let multi_draw = device
              .features()
              .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
@@ -8485,7 +8510,7 @@ index ade121700..ee0325d80 100644
          let batchable = translucent_batchable(&adapter.get_info(), multi_draw);
          crate::graphics::offer_translucent_batching(batchable);
          let translucent_batching = batchable && translucent_batching;
-@@ -4292,6 +4798,7 @@ impl Renderer {
+@@ -4292,6 +4819,7 @@
          }
          // Without indirect draws (OpenGL before 4.0 without indirect execution, or
          // before 4.2 + GL_ARB_shader_draw_parameters without indirect first instance)
@@ -8493,7 +8518,7 @@ index ade121700..ee0325d80 100644
          // even creating an indirect buffer fails; one draw per section reads
          // `draws` on the CPU instead.
          let indirect = device.create_buffer(&wgpu::BufferDescriptor {
-@@ -4323,18 +4830,50 @@ impl Renderer {
+@@ -4323,18 +4851,52 @@
                  }
                  Some(cull)
              });
@@ -8531,7 +8556,8 @@ index ade121700..ee0325d80 100644
 +            fl91_caps.depth_format,
 +            fl91_caps.separate_alpha,
 +            fl91,
-+        );
+         );
+-        let panorama = panorama::Panorama::new(&device, frame_format, panorama_faces);
 +        let custom_sky = custom_sky::CustomSky::new(&device, (frame_format, linear_light), fl91);
 +        let entity_outline = if fl91 {
 +            entity_outline::EntityOutline::disabled()
@@ -8542,6 +8568,7 @@ index ade121700..ee0325d80 100644
 +                overlay_format,
 +            )
 +        };
++        crate::spans::startup::mark("renderer.panorama.begin");
 +        let panorama = panorama::Panorama::new_with(
 +            &device,
 +            frame_format,
@@ -8549,12 +8576,12 @@ index ade121700..ee0325d80 100644
 +            fl91_caps.depth_format,
 +            fl91_caps.max_cube_dim,
 +            fl91,
-         );
--        let panorama = panorama::Panorama::new(&device, frame_format, panorama_faces);
++        );
++        crate::spans::startup::mark("renderer.panorama.end");
          drop(pipelines_step);
          reuse.finish(generation);
          if previous.is_some() {
-@@ -4356,15 +4895,31 @@ impl Renderer {
+@@ -4356,15 +4918,31 @@
                  on_off(gpu_timer.is_some()),
              ));
          }
@@ -8589,7 +8616,7 @@ index ade121700..ee0325d80 100644
          Ok(Self {
              msaa,
              display: None,
-@@ -4395,6 +4950,7 @@ impl Renderer {
+@@ -4395,6 +4973,7 @@
              queue: submit::Queue::new(queue, submit::wanted()),
              deferred: None,
              device_lost,
@@ -8597,7 +8624,7 @@ index ade121700..ee0325d80 100644
              config,
              solid,
              solid_opaque,
-@@ -4520,6 +5076,11 @@ impl Renderer {
+@@ -4520,6 +5099,11 @@
              mip_levels,
              mipmaps: mip_levels - 1,
              terrain_layout: bindings,
@@ -8609,7 +8636,7 @@ index ade121700..ee0325d80 100644
              terrain_sprites: sprite_constants.map(|(_, v)| v),
              sprite_split: split,
              sprite_sampler,
-@@ -4594,6 +5155,7 @@ impl Renderer {
+@@ -4594,6 +5178,7 @@
              occlusion: occlusion::Occlusion::new(crate::chunk::MIN_Y, crate::chunk::HEIGHT / 16),
              layout: crate::chunk::ColumnLayout::VANILLA,
              world_post,
@@ -8617,7 +8644,7 @@ index ade121700..ee0325d80 100644
              frame_gen: frame_gen::FrameGen::new(),
              entity_atlas: atlas_view.clone(),
              hdr: None,
-@@ -4601,6 +5163,7 @@ impl Renderer {
+@@ -4601,6 +5186,7 @@
              emission_stats,
              output_caps,
              output_rejected: None,
@@ -8625,7 +8652,7 @@ index ade121700..ee0325d80 100644
              auto_off_since: None,
              // Nothing is presented as HDR yet: `update_output` applies the settings.
              output: output::resolve_output(settings, output_caps, display, frame, false),
-@@ -4731,7 +5294,7 @@ impl Renderer {
+@@ -4731,7 +5317,7 @@
      pub fn set_lines_shader(&mut self, program: Option<&crate::core_shader::CoreProgram>) {
          let format = self.output.frame.format;
          // A pack's GLSL writes vanilla's gamma: a frame of linear light keeps the built-in one.
@@ -8634,7 +8661,7 @@ index ade121700..ee0325d80 100644
          self.core_lines =
              program.and_then(|program| core_lines::CoreLines::new(&self.device, format, program));
      }
-@@ -4743,10 +5306,40 @@ impl Renderer {
+@@ -4743,9 +5329,39 @@
          stars: Option<&crate::core_shader::CoreProgram>,
      ) {
          // As `set_lines_shader`: not on a frame of linear light.
@@ -8642,7 +8669,7 @@ index ade121700..ee0325d80 100644
 +        let keep = !self.output.frame.linear_light && !self.fl91_caps.fl91;
          let (disc, stars) = (disc.filter(|_| keep), stars.filter(|_| keep));
          self.core_sky = core_sky::CoreSky::new(&self.device, self.output.frame.format, disc, stars);
-     }
++    }
 +    fn to_fl91_globals(&self, g: &Globals) -> fl91::Fl91Globals {
 +        fl91::Fl91Globals {
 +            view_proj: g.view_proj,
@@ -8672,14 +8699,26 @@ index ade121700..ee0325d80 100644
 +                g.dynamic_lights[3],
 +            ],
 +        }
-+    }
+     }
      /// LevelRenderer.submitBlockOutline: the buffer holds `edges` per stroke, the black
      /// secondary stroke first when high contrast is on.
+@@ -4796,14 +5412,30 @@
+     /// the same device (it takes `spare_surface`).
      #[horizon_mod_api_macros::replaceable]
-@@ -4805,6 +5398,18 @@ impl Renderer {
+     pub fn release_surface(&mut self) {
++        crate::spans::startup::mark("renderer.release_surface.begin");
+         self.frame_gen.stop();
+         self.stop_display_reader();
++        crate::spans::startup::mark("renderer.release_surface.queue_wait.begin");
+         self.queue.wait();
++        crate::spans::startup::mark("renderer.release_surface.queue_wait.end");
+         *self
+             .spare_surface
+             .get_mut()
              .unwrap_or_else(std::sync::PoisonError::into_inner) =
              self.surface.take().and_then(|s| Arc::try_unwrap(s).ok());
-     }
++        crate::spans::startup::mark("renderer.release_surface.end");
++    }
 +    /// Retire the finished startup renderer's atlas before allocating its replacement.
 +    /// The caller releases the surface first so no frame can still use these textures.
 +    pub fn retire_startup_atlas(&self) {
@@ -8691,11 +8730,10 @@ index ade121700..ee0325d80 100644
 +                texture.destroy();
 +            }
 +        }
-+    }
+     }
      /// Reattach a window after surface loss or a failed renderer replacement.
      pub fn recreate_surface(&mut self) -> Result<()> {
-         self.queue.wait();
-@@ -4844,7 +5449,22 @@ impl Renderer {
+@@ -4844,7 +5476,22 @@
          Ok(())
      }
      /// The world's depth, which occlusion culling's test and post effects may read.
@@ -8719,7 +8757,7 @@ index ade121700..ee0325d80 100644
          device
              .create_texture(&wgpu::TextureDescriptor {
                  label: Some("Horizon depth"),
-@@ -4856,13 +5476,8 @@ impl Renderer {
+@@ -4856,13 +5503,8 @@
                  mip_level_count: 1,
                  sample_count: 1,
                  dimension: wgpu::TextureDimension::D2,
@@ -8735,7 +8773,24 @@ index ade121700..ee0325d80 100644
                  view_formats: &[],
              })
              .create_view(&Default::default())
-@@ -4914,7 +5529,12 @@ impl Renderer {
+@@ -4902,9 +5544,16 @@
+     /// Follows the window to `width` x `height`. A size the swapchain can't take
+     /// ([`drawable_size`]) keeps the last one and draws nothing until the next.
+     pub fn resize(&mut self, width: u32, height: u32) {
++        crate::spans::startup::mark("renderer.resize.begin");
++        crate::spans::startup::counters(
++            "renderer.resize.request",
++            &[("width", width as usize), ("height", height as usize)],
++        );
+         let max = self.device.limits().max_texture_dimension_2d;
+         self.suspended = !drawable_size(width, height, max);
+         if self.suspended {
++            crate::spans::startup::mark("renderer.resize.skipped");
++            crate::spans::startup::mark("renderer.resize.end");
+             return;
+         }
+         self.config.width = width;
+@@ -4914,10 +5563,27 @@
          } else {
              self.offscreen = Some(Self::offscreen_target(&self.device, &self.config));
          }
@@ -8749,7 +8804,22 @@ index ade121700..ee0325d80 100644
          if let Some(pipeline) = &mut self.external {
              pipeline.resize([width, height]);
          }
-@@ -5241,6 +5861,9 @@ impl Renderer {
++        crate::spans::startup::counters(
++            "renderer.resize.processed",
++            &[
++                ("width", self.config.width as usize),
++                ("height", self.config.height as usize),
++                (
++                    "surface_unconfigured",
++                    usize::from(self.surface_unconfigured),
++                ),
++            ],
++        );
++        crate::spans::startup::mark("renderer.resize.end");
+     }
+     /// Whether sections are drawn as one index list per frame (`flat`).
+     pub fn flat_draws(&self) -> bool {
+@@ -5241,6 +5907,9 @@
          }
      }
      fn upload_mesh(&mut self, mesh: &SectionMesh) -> Option<SectionGpu> {
@@ -8759,7 +8829,7 @@ index ade121700..ee0325d80 100644
          let solid = (mesh.solid.len() / 4) as u32;
          let translucent = (mesh.translucent.len() / 4) as u32;
          if solid + translucent == 0 {
-@@ -5248,8 +5871,17 @@ impl Renderer {
+@@ -5248,8 +5917,17 @@
          }
          let max = solid.max(translucent);
          if max > self.index_quads {
@@ -8779,7 +8849,7 @@ index ade121700..ee0325d80 100644
          }
          let encoder = self.section_copies.get_or_insert_with(|| {
              self.device
-@@ -5437,6 +6069,11 @@ impl Renderer {
+@@ -5437,6 +6115,11 @@
      }
      /// The section copies recorded since the last submission, closed.
      fn take_section_copies(&mut self) -> Option<wgpu::CommandBuffer> {
@@ -8791,7 +8861,7 @@ index ade121700..ee0325d80 100644
          let encoder = self.section_copies.take()?;
          self.section_copy_bytes = 0;
          self.section_uploads.finish(&encoder);
-@@ -5488,6 +6125,11 @@ impl Renderer {
+@@ -5488,6 +6171,11 @@
              indices: &self.indices,
              flat: self.flat.as_ref(),
              multi_draw: self.multi_draw,
@@ -8803,7 +8873,7 @@ index ade121700..ee0325d80 100644
              looks: self.look_groups.as_ref(),
          };
          lists.draw(pass, indirect, base, first, count, pulled);
-@@ -6182,6 +6824,8 @@ impl Renderer {
+@@ -6182,6 +6870,8 @@
      pub fn output(&self) -> output::EffectiveOutput {
          output::EffectiveOutput {
              msaa: self.msaa_offered(),
@@ -8812,7 +8882,7 @@ index ade121700..ee0325d80 100644
              ..self.output_with_rays()
          }
      }
-@@ -6218,7 +6862,12 @@ impl Renderer {
+@@ -6218,7 +6908,12 @@
      /// masks. Only with HDR output on: nothing else reads them.
      pub fn measure_emission(&mut self) {
          if let Some(hdr) = &self.hdr {
@@ -8826,7 +8896,7 @@ index ade121700..ee0325d80 100644
              self.emission_stats
                  .measure(&self.device, &self.queue, &views, hdr.masks);
          }
-@@ -6262,6 +6911,7 @@ impl Renderer {
+@@ -6262,6 +6957,7 @@
      }
      /// Frame generation on or off (FSR 3.1's frame interpolation).
      pub fn set_frame_generation(&mut self, on: bool) {
@@ -8834,7 +8904,7 @@ index ade121700..ee0325d80 100644
          if !on {
              self.frame_gen.stop();
          }
-@@ -6277,6 +6927,12 @@ impl Renderer {
+@@ -6277,12 +6973,34 @@
          upscale: f32,
          sharpness: f32,
      ) {
@@ -8847,10 +8917,10 @@ index ade121700..ee0325d80 100644
          self.world_post.set_sharpness(&self.device, sharpness);
          let taa = taa && self.world_post.supports_taa();
          self.world_post.scale = scale.clamp(0.25, 2.0);
-@@ -6284,6 +6940,22 @@ impl Renderer {
+         self.world_post.antialias = antialias && !taa;
          self.world_post.taa = taa;
          self.world_post.upscale = if taa { upscale.clamp(1.0, 4.0) } else { 1.0 };
-     }
++    }
 +    /// Uses measured frame pressure on FL9_1 without timestamps or when a UWP timestamp
 +    /// source repeatedly returns invalid frame timings.
 +    pub fn world_scale_uses_frame_pressure(&self) -> bool {
@@ -8866,11 +8936,10 @@ index ade121700..ee0325d80 100644
 +        self.fl91_caps
 +            .fl91
 +            .then_some("Shader packs are unavailable on DirectX 11 FL9_1")
-+    }
+     }
      /// Runs `post` over the world from now on (`None`: no pack), for the dimension `dimension`;
      /// `block_ids` gives each source state its model and fluid material ids (two values
-     /// per state); emission and ownership come from the mesher's quad records.
-@@ -6295,6 +6967,14 @@ impl Renderer {
+@@ -6295,6 +7013,14 @@
          pack: Option<horizon_shaders::Post>,
          block_ids: &[i32],
      ) -> std::result::Result<Option<(Vec<String>, Vec<String>)>, pack_post::Refused> {
@@ -8885,7 +8954,7 @@ index ade121700..ee0325d80 100644
          if pack.is_none() {
              self.pack_atlas = None;
              self.pack_material_atlases = None;
-@@ -6569,7 +7249,14 @@ impl Renderer {
+@@ -6569,7 +7295,14 @@
          let clouds = self.cloud_bindings.clone();
          let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
          let cancelled = cancel.clone();
@@ -8900,7 +8969,7 @@ index ade121700..ee0325d80 100644
              let instance = wgpu::vertex_attr_array![5=>Float32x4];
              let vertex = wgpu::VertexBufferLayout {
                  array_stride: std::mem::size_of::<TerrainVertex>() as u64,
-@@ -6706,6 +7393,9 @@ impl Renderer {
+@@ -6706,6 +7439,9 @@
              block_light::LightTable,
          )>,
      ) -> std::result::Result<Vec<String>, String> {
@@ -8910,7 +8979,7 @@ index ade121700..ee0325d80 100644
          self.world_held = false;
          let linear = pack.is_some();
          if (linear || self.output.frame.format == LINEAR_FRAME)
-@@ -6894,7 +7584,7 @@ impl Renderer {
+@@ -6894,7 +7630,7 @@
      /// or sampleRGSS for RGSS.
      pub fn set_texture_filtering(&mut self, filtering: i32, bit: i32) {
          let filtering = filtering.clamp(0, 2) as u32;
@@ -8919,7 +8988,7 @@ index ade121700..ee0325d80 100644
              sampler_anisotropy(bit)
          } else {
              1
-@@ -6904,16 +7594,21 @@ impl Renderer {
+@@ -6904,16 +7640,21 @@
          }
          self.texture_filtering = filtering;
          self.max_anisotropy = anisotropy;
@@ -8944,7 +9013,7 @@ index ade121700..ee0325d80 100644
          );
          self.group = terrain_group(
              &self.device,
-@@ -6925,6 +7620,7 @@ impl Renderer {
+@@ -6925,6 +7666,7 @@
              &self.lightmap_view,
              &self.lightmap_sampler,
              &self.emission_stats.view,
@@ -8952,7 +9021,7 @@ index ade121700..ee0325d80 100644
          );
          self.fluid_group = terrain_group(
              &self.device,
-@@ -6936,17 +7632,29 @@ impl Renderer {
+@@ -6936,17 +7678,29 @@
              &self.lightmap_view,
              &self.lightmap_sampler,
              &self.emission_stats.view,
@@ -8983,7 +9052,7 @@ index ade121700..ee0325d80 100644
          );
      }
      /// Block sprite layers per array on this device: a sprite's array is its layer over it, its
-@@ -6958,9 +7666,14 @@ impl Renderer {
+@@ -6958,9 +7712,14 @@
      /// reduced copies (0: none).
      pub fn set_mipmap_levels(&mut self, levels: u32) {
          self.mipmap_option = levels;
@@ -8999,7 +9068,7 @@ index ade121700..ee0325d80 100644
              self.sprite_minimum_size,
              self.mip_levels,
          );
-@@ -7179,6 +7892,9 @@ impl Renderer {
+@@ -7179,6 +7938,9 @@
              });
              self.hud
                  .upload_patches(&mut self.uploads, &mut encoder, &frame.hud.patches);
@@ -9009,7 +9078,7 @@ index ade121700..ee0325d80 100644
              self.uploads.finish(&encoder);
              if has_section_copies {
                  self.section_copy_bytes = 0;
-@@ -7191,10 +7907,17 @@ impl Renderer {
+@@ -7191,10 +7953,18 @@
          // A scaled screenshot's frame never reached the window.
          rendered.map(|drawn| drawn && scaled.is_none())
      }
@@ -9021,7 +9090,8 @@ index ade121700..ee0325d80 100644
 +    }
 +    /// Whether the failing device exhausted graphics memory.
 +    pub fn device_memory_exhausted(&self) -> bool {
-+        self.device_memory_exhausted.load(std::sync::atomic::Ordering::Acquire)
++        self.device_memory_exhausted
++            .load(std::sync::atomic::Ordering::Acquire)
 +    }
 +    /// Whether this device must be replaced before it can render again.
      pub fn device_lost(&self) -> bool {
@@ -9030,7 +9100,7 @@ index ade121700..ee0325d80 100644
      }
      /// The frame size of the pending `scaled` screenshot when it is larger than the
      /// window: the window's times the Resolution Scale (when above 100%) and
-@@ -7242,7 +7965,12 @@ impl Renderer {
+@@ -7242,7 +8012,12 @@
          // tried again at half the size next frame; the window keeps its last one.
          let checks = GpuChecks::push(&self.device);
          let target = (!layered).then(|| Self::offscreen_target(&self.device, &config));
@@ -9044,7 +9114,7 @@ index ade121700..ee0325d80 100644
          if let Some(e) = checks.pop() {
              log::warn!(
                  "Horizon renderer: no memory for a {}x{} screenshot ({e}); trying half the size",
-@@ -7360,7 +8088,7 @@ impl Renderer {
+@@ -7360,7 +8135,7 @@
          // passes, HDR output without the HUD's layer (or the float frame HDR was started
          // with) or the title screen.
          let fg = self.frame_gen.on
@@ -9053,7 +9123,7 @@ index ade121700..ee0325d80 100644
              && (self.hdr.as_ref()).map_or(
                  self.output.frame.format == self.config.format.remove_srgb_suffix(),
                  hdr::Hdr::layered,
-@@ -7655,8 +8383,14 @@ impl Renderer {
+@@ -7655,8 +8430,14 @@
              view_origin: [0.0; 4],
              world_view: [0.0; 4],
          };
@@ -9070,7 +9140,7 @@ index ade121700..ee0325d80 100644
          // The sunrise fan as sixteen triangles. Its clip positions use the sky's
          // own view (no TAA jitter; the bob and the spin, as `fs_sky`'s `view_ray`),
          // and its apex weight interpolates the barycentric the shader used to
-@@ -7692,12 +8426,22 @@ impl Renderer {
+@@ -7692,12 +8473,22 @@
              view_proj: hand_view_proj.to_cols_array_2d(),
              ..globals
          };
@@ -9099,7 +9169,7 @@ index ade121700..ee0325d80 100644
          // GameRenderer.render3dHud: DebugCrosshairRenderer draws with the
          // hand's projection but no bob, and FogMode.NONE (no fog colour).
          let crosshair_globals = Globals {
-@@ -7705,12 +8449,22 @@ impl Renderer {
+@@ -7705,12 +8496,22 @@
              fog_color: [0.0; 4],
              ..globals
          };
@@ -9128,7 +9198,7 @@ index ade121700..ee0325d80 100644
          // 4x MSAA, unless a classic shader pack runs (a failed or refused one leaves `None`):
          // it and native displacement keep their single-sample pipelines, as does a material
          // whose four-sample layers the driver refused. Nor where its targets ran out of video
-@@ -8036,9 +8790,7 @@ impl Renderer {
+@@ -8036,9 +8837,7 @@
              self.instances = self.device.create_buffer(&wgpu::BufferDescriptor {
                  label: Some("Section origins"),
                  size: self.instance_capacity * 16,
@@ -9139,7 +9209,7 @@ index ade121700..ee0325d80 100644
                  mapped_at_creation: false,
              });
          }
-@@ -8916,13 +9668,22 @@ impl Renderer {
+@@ -8916,13 +9715,22 @@
                      .entry(snapshot.section)
                      .or_insert_with(|| {
                          let capacity = vertices.next_power_of_two().max(4);
@@ -9164,7 +9234,7 @@ index ade121700..ee0325d80 100644
                          static_bytes_uploaded += std::mem::size_of_val(&snapshot.origin) as u64;
                          GpuStaticEntitySection {
                              buffer: self.device.create_buffer(&wgpu::BufferDescriptor {
-@@ -8939,13 +9700,22 @@ impl Renderer {
+@@ -8939,13 +9747,22 @@
                          }
                      });
                  if gpu.origin != snapshot.origin {
@@ -9189,7 +9259,7 @@ index ade121700..ee0325d80 100644
                      gpu.origin = snapshot.origin;
                      static_bytes_uploaded += std::mem::size_of_val(&snapshot.origin) as u64;
                  }
-@@ -8987,9 +9757,10 @@ impl Renderer {
+@@ -8987,9 +9804,10 @@
              .max()
              .unwrap_or(0);
          if max_static_section_quads > self.static_entity_index_quads {
@@ -9203,7 +9273,7 @@ index ade121700..ee0325d80 100644
          }
          if !frame.visible_static_block_entity_sections.is_empty()
              && self.static_entity_camera != Some(frame.camera)
-@@ -8999,21 +9770,40 @@ impl Renderer {
+@@ -8999,21 +9817,40 @@
                  frame.camera.y.floor() as i32,
                  frame.camera.z.floor() as i32,
              ];
@@ -9259,7 +9329,7 @@ index ade121700..ee0325d80 100644
              static_bytes_uploaded += std::mem::size_of::<StaticEntityUniform>() as u64;
              self.static_entity_camera = Some(frame.camera);
          }
-@@ -9067,8 +9857,10 @@ impl Renderer {
+@@ -9067,8 +9904,10 @@
                  .max(frame.glowing.len() as u32 / 4)
                  .max(outlined / 4);
          if max_quads > self.index_quads {
@@ -9272,7 +9342,7 @@ index ade121700..ee0325d80 100644
          }
          if let Some(b) = &frame.border {
              if b.rebuilt {
-@@ -9223,10 +10015,25 @@ impl Renderer {
+@@ -9223,10 +10062,26 @@
                  bytemuck::cast_slice(&self.draws),
              );
          }
@@ -9288,7 +9358,8 @@ index ade121700..ee0325d80 100644
 +        if let Some(error) = view_checks.and_then(GpuChecks::pop) {
 +            // Rebuild from a fresh device after memory pressure invalidates a frame view.
 +            if matches!(&error, wgpu::Error::OutOfMemory { .. }) {
-+                self.device_memory_exhausted.store(true, std::sync::atomic::Ordering::Release);
++                self.device_memory_exhausted
++                    .store(true, std::sync::atomic::Ordering::Release);
 +                log::warn!("Horizon renderer: FL9_1 frame view allocation failed: {error}");
 +                self.device_lost
 +                    .store(true, std::sync::atomic::Ordering::Release);
@@ -9298,7 +9369,7 @@ index ade121700..ee0325d80 100644
          if let Some(timer) = &mut self.gpu_timer {
              timer.begin(&mut encoder);
          }
-@@ -9303,12 +10110,21 @@ impl Renderer {
+@@ -9303,18 +10158,30 @@
                  .as_ref()
                  .and_then(|p| p.1.as_ref())
                  .is_some_and(|p| p.has_weather());
@@ -9326,17 +9397,16 @@ index ade121700..ee0325d80 100644
          let (world_view, world_depth) = match &scaled {
              Some((color, depth)) => (color, depth),
              None => (&view_target, &self.depth),
-@@ -9316,6 +10132,9 @@ impl Renderer {
+         };
          if culling && let Some(cull) = &mut self.cull {
              cull.bind_depth(&self.device, world_depth);
-         }
++        }
 +        if self.device_lost() {
 +            return Err("the graphics device was lost while creating the world target".into());
-+        }
+         }
          // The hand draws at the end of the world pass, after a depth reset, when nothing runs
          // between them (a scaled world's post pass, HDR's world copy, a native mod's
-         // `world_drawn`): one render pass fewer, ~10 µs of wgpu's encoding a frame.
-@@ -9431,6 +10250,11 @@ impl Renderer {
+@@ -9431,6 +10298,11 @@
                      indices: &self.indices,
                      flat: self.flat.as_ref(),
                      multi_draw: self.multi_draw,
@@ -9348,7 +9418,7 @@ index ade121700..ee0325d80 100644
                      looks: self.look_groups.as_ref(),
                  },
                  flat_frame,
-@@ -9502,7 +10326,7 @@ impl Renderer {
+@@ -9502,7 +10374,7 @@
                      ),
                      depth: target(
                          "Water mirror depth",
@@ -9357,7 +9427,7 @@ index ade121700..ee0325d80 100644
                          wgpu::TextureUsages::RENDER_ATTACHMENT,
                      ),
                  });
-@@ -9530,12 +10354,22 @@ impl Renderer {
+@@ -9530,12 +10402,22 @@
                      hdr_light: [0.0, 0.0, globals.hdr_light[2], 0.0],
                      ..globals
                  };
@@ -9386,7 +9456,7 @@ index ade121700..ee0325d80 100644
                  let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                      label: Some("Water mirror"),
                      timestamp_writes: self
-@@ -9564,6 +10398,9 @@ impl Renderer {
+@@ -9564,6 +10446,9 @@
                  pass.set_bind_group(0, &self.mirror_group, &[]);
                  if sky_visible && frame.skybox {
                      pass.set_pipeline(&self.sky);
@@ -9396,7 +9466,7 @@ index ade121700..ee0325d80 100644
                      pass.draw(0..3, 0..1);
                  }
                  // The solid terrain: occlusion culling is off with a mirror, so every draw
-@@ -9729,6 +10566,9 @@ impl Renderer {
+@@ -9729,6 +10614,9 @@
                          }
                          None => {
                              pass.set_pipeline(&self.sky_base);
@@ -9406,7 +9476,7 @@ index ade121700..ee0325d80 100644
                              pass.draw(0..3, 0..1);
                          }
                      }
-@@ -9793,6 +10633,9 @@ impl Renderer {
+@@ -9793,6 +10681,9 @@
                  }
                  if !frame.title && frame.dark_disc && !pack_draws_sky {
                      pass.set_pipeline(&self.dark_disc);
@@ -9416,7 +9486,7 @@ index ade121700..ee0325d80 100644
                      pass.draw(0..3, 0..1);
                  }
              }
-@@ -10780,6 +11623,9 @@ impl Renderer {
+@@ -10780,6 +11671,9 @@
                  pass.stage(self.own_timing.as_mut(), "hand");
                  pass.set_pipeline(&self.depth_reset);
                  pass.set_bind_group(0, &self.group, &[]);
@@ -9426,7 +9496,7 @@ index ade121700..ee0325d80 100644
                  pass.draw(0..3, 0..1);
                  self.draw_hand(&mut pass, hand_quads, world_quads + additive_quads);
              }
-@@ -10978,17 +11824,21 @@ impl Renderer {
+@@ -10978,17 +11872,21 @@
              let onto = (&view_target, &target_texture, generated);
              fg_made = self.draw_generated(&mut encoder, frame, &camera, &overlay, onto);
          } else if scaled.is_some() {
@@ -9455,7 +9525,7 @@ index ade121700..ee0325d80 100644
                  None => (&self.depth, size),
              };
              native_render::world_drawn(&mut native_render::WorldDrawn {
-@@ -11086,6 +11936,9 @@ impl Renderer {
+@@ -11086,6 +11984,9 @@
                  .take()
                  .and_then(|request| self.take_readback(request, &mut encoder, shown_texture))
          });
@@ -9465,7 +9535,7 @@ index ade121700..ee0325d80 100644
          self.uploads.finish(&encoder);
          if has_section_copies {
              self.section_copy_bytes = 0;
-@@ -11142,6 +11995,7 @@ impl Renderer {
+@@ -11142,6 +12043,7 @@
              && checks.is_none()
              && !first_frame
              && !reconfigure
@@ -9473,7 +9543,7 @@ index ade121700..ee0325d80 100644
              && self.hdr_marker.is_none()
              && (surface_frame.is_none() || self.config.present_mode != wgpu::PresentMode::Fifo)
          {
-@@ -11255,7 +12109,19 @@ impl Renderer {
+@@ -11255,7 +12157,19 @@
              if first_frame {
                  startup_step(format_args!("presenting the first frame"));
              }
@@ -9493,7 +9563,7 @@ index ade121700..ee0325d80 100644
              if self.hdr.is_some()
                  && let Some(marker) = self.hdr_marker.take()
              {
-@@ -11376,6 +12242,7 @@ impl Renderer {
+@@ -11376,6 +12290,7 @@
              .and_then(|request| self.take_readback(request, encoder, target_texture));
          // GameRenderer.render: applyPostEffects, after the level and before the GUI.
          if !frame.title
@@ -9501,7 +9571,7 @@ index ade121700..ee0325d80 100644
              && !frame.post_effects.effects.is_empty()
              && target_texture
                  .usage()
-@@ -11501,13 +12368,18 @@ impl Renderer {
+@@ -11501,13 +12416,18 @@
                      .unwrap_or(&self.debug_lines_on_top),
              });
              pass.set_bind_group(0, &self.crosshair_group, &[]);
@@ -9524,18 +9594,18 @@ index ade121700..ee0325d80 100644
          let blur_at = menu_blur.map_or(0, |_| frame.hud.blur_at);
          self.hud.draw_range(
              encoder,
-@@ -11579,8 +12451,9 @@ impl Renderer {
+@@ -11579,8 +12499,9 @@
  }
  /// Out-of-memory and validation error scopes, popped together: the first error either caught.
  struct GpuChecks {
--    memory: wgpu::ErrorScopeGuard,
 +    // Rust drops fields in declaration order. Early returns must pop the inner scope first.
-     validation: wgpu::ErrorScopeGuard,
-+    memory: wgpu::ErrorScopeGuard,
++    validation: wgpu::ErrorScopeGuard,
+     memory: wgpu::ErrorScopeGuard,
+-    validation: wgpu::ErrorScopeGuard,
  }
  impl GpuChecks {
      fn push(device: &wgpu::Device) -> Self {
-@@ -12215,6 +13088,17 @@ mod tests {
+@@ -12215,6 +13136,17 @@
          assert!(u64::from(super::padded_row(w)) * u64::from(h) <= max, "{f}");
          assert!(f > 3.7, "{f}");
      }
@@ -9553,7 +9623,7 @@ index ade121700..ee0325d80 100644
      #[test]
      fn drawable_size_skips_minimized_and_oversized_windows() {
          use super::drawable_size;
-@@ -13512,7 +14396,14 @@ impl DisplayReading {
+@@ -13512,7 +14444,14 @@
      /// What wgpu reads from the OS for `surface`'s display; without one, `hdr::offscreen_display`.
      fn read(surface: Option<&wgpu::Surface>, adapter: &wgpu::Adapter) -> Self {
          surface.map_or_else(hdr::offscreen_display, |s| {
@@ -10252,10 +10322,9 @@ index d7d8d805a47248e51d897aff17bde9cbd4bb7518..a945dbd72646bb374c5a50c86299cbab
          frame: &wgpu::TextureView,
 diff --git a/crates/horizon-client-render/src/gfx/fl91.rs b/crates/horizon-client-render/src/gfx/fl91.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d22b32125
 --- /dev/null
 +++ b/crates/horizon-client-render/src/gfx/fl91.rs
-@@ -0,0 +1,1502 @@
+@@ -0,0 +1,1632 @@
 +//! Direct3D 11 Feature Level 9_1 compatibility types, atlases, and helpers.
 +//!
 +//! FL9_1 restricts texture dimensions (2048 2D, 512 cube), omits 2D texture
@@ -10460,6 +10529,15 @@ index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d
 +        layers: u32,
 +        sprite_bytes: usize,
 +    ) -> Result<Self> {
++        let _pack = crate::spans::startup::step("fl91.sprite_sheets");
++        crate::spans::startup::counters(
++            "fl91.sprite_sheets.input",
++            &[
++                ("bytes", data.len()),
++                ("layers", layers as usize),
++                ("levels", levels as usize),
++            ],
++        );
 +        if size == 0 || !size.is_power_of_two() || size > SPRITE_SHEET_DIM {
 +            return Err(format!("FL9_1 sprite size {size} must be a power of 2 <= 2048").into());
 +        }
@@ -10487,60 +10565,67 @@ index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d
 +        let mut views_vec = Vec::with_capacity(SPRITE_SHEETS);
 +
 +        for sheet_idx in 0..SPRITE_SHEETS {
++            crate::spans::startup::counters("fl91.sprite_sheet", &[("index", sheet_idx)]);
 +            let first_layer = sheet_idx as u32 * capacity_per_sheet;
 +            let active_layers = layers.saturating_sub(first_layer).min(capacity_per_sheet);
 +            if active_layers == 0 {
-+                let dummy = device.create_texture(&wgpu::TextureDescriptor {
-+                    label: Some("FL9_1 dummy sprite sheet"),
-+                    size: wgpu::Extent3d {
-+                        width: 1,
-+                        height: 1,
-+                        depth_or_array_layers: 1,
-+                    },
-+                    mip_level_count: 1,
-+                    sample_count: 1,
-+                    dimension: wgpu::TextureDimension::D2,
-+                    format: wgpu::TextureFormat::Rgba8Unorm,
-+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-+                    view_formats: &[],
++                let dummy = crate::spans::startup::time("gpu.texture.create", || {
++                    device.create_texture(&wgpu::TextureDescriptor {
++                        label: Some("FL9_1 dummy sprite sheet"),
++                        size: wgpu::Extent3d {
++                            width: 1,
++                            height: 1,
++                            depth_or_array_layers: 1,
++                        },
++                        mip_level_count: 1,
++                        sample_count: 1,
++                        dimension: wgpu::TextureDimension::D2,
++                        format: wgpu::TextureFormat::Rgba8Unorm,
++                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
++                        view_formats: &[],
++                    })
 +                });
-+                queue.write_texture(
-+                    wgpu::TexelCopyTextureInfo {
-+                        texture: &dummy,
-+                        mip_level: 0,
-+                        origin: wgpu::Origin3d::ZERO,
-+                        aspect: wgpu::TextureAspect::All,
-+                    },
-+                    &[0, 0, 0, 0],
-+                    wgpu::TexelCopyBufferLayout {
-+                        offset: 0,
-+                        bytes_per_row: Some(4),
-+                        rows_per_image: Some(1),
-+                    },
-+                    wgpu::Extent3d {
-+                        width: 1,
-+                        height: 1,
-+                        depth_or_array_layers: 1,
-+                    },
-+                );
++                crate::spans::startup::time("gpu.texture.write", || {
++                    queue.write_texture(
++                        wgpu::TexelCopyTextureInfo {
++                            texture: &dummy,
++                            mip_level: 0,
++                            origin: wgpu::Origin3d::ZERO,
++                            aspect: wgpu::TextureAspect::All,
++                        },
++                        &[0, 0, 0, 0],
++                        wgpu::TexelCopyBufferLayout {
++                            offset: 0,
++                            bytes_per_row: Some(4),
++                            rows_per_image: Some(1),
++                        },
++                        wgpu::Extent3d {
++                            width: 1,
++                            height: 1,
++                            depth_or_array_layers: 1,
++                        },
++                    )
++                });
 +                views_vec.push(dummy.create_view(&Default::default()));
 +                textures_vec.push(dummy);
 +                continue;
 +            }
 +
-+            let tex = device.create_texture(&wgpu::TextureDescriptor {
-+                label: Some("FL9_1 terrain sprite sheet"),
-+                size: wgpu::Extent3d {
-+                    width: SPRITE_SHEET_DIM,
-+                    height: sheet_height,
-+                    depth_or_array_layers: 1,
-+                },
-+                mip_level_count: levels,
-+                sample_count: 1,
-+                dimension: wgpu::TextureDimension::D2,
-+                format: wgpu::TextureFormat::Rgba8Unorm,
-+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-+                view_formats: &[],
++            let tex = crate::spans::startup::time("gpu.texture.create", || {
++                device.create_texture(&wgpu::TextureDescriptor {
++                    label: Some("FL9_1 terrain sprite sheet"),
++                    size: wgpu::Extent3d {
++                        width: SPRITE_SHEET_DIM,
++                        height: sheet_height,
++                        depth_or_array_layers: 1,
++                    },
++                    mip_level_count: levels,
++                    sample_count: 1,
++                    dimension: wgpu::TextureDimension::D2,
++                    format: wgpu::TextureFormat::Rgba8Unorm,
++                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
++                    view_formats: &[],
++                })
 +            });
 +
 +            // Assemble each mip level cleanly into a sheet buffer so each level uploads once.
@@ -10550,6 +10635,7 @@ index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d
 +                let sheet_mip_w = (SPRITE_SHEET_DIM >> mip).max(1);
 +                let sheet_mip_h = (sheet_height >> mip).max(1);
 +                let row_bytes = sheet_mip_w as usize * 4;
++                let pack_step = crate::spans::startup::step("fl91.sprite_sheet.allocate_pack");
 +                let mut sheet_buf = vec![0u8; row_bytes * sheet_mip_h as usize];
 +                let sprite_mip_row_bytes = mip_edge as usize * 4;
 +
@@ -10568,25 +10654,36 @@ index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d
 +                    }
 +                }
 +
-+                queue.write_texture(
-+                    wgpu::TexelCopyTextureInfo {
-+                        texture: &tex,
-+                        mip_level: mip,
-+                        origin: wgpu::Origin3d::ZERO,
-+                        aspect: wgpu::TextureAspect::All,
-+                    },
-+                    &sheet_buf,
-+                    wgpu::TexelCopyBufferLayout {
-+                        offset: 0,
-+                        bytes_per_row: Some(row_bytes as u32),
-+                        rows_per_image: Some(sheet_mip_h),
-+                    },
-+                    wgpu::Extent3d {
-+                        width: sheet_mip_w,
-+                        height: sheet_mip_h,
-+                        depth_or_array_layers: 1,
-+                    },
++                drop(pack_step);
++                crate::spans::startup::counters(
++                    "fl91.sprite_sheet.mip",
++                    &[
++                        ("sheet", sheet_idx),
++                        ("mip", mip as usize),
++                        ("bytes", sheet_buf.len()),
++                    ],
 +                );
++                crate::spans::startup::time("gpu.texture.write", || {
++                    queue.write_texture(
++                        wgpu::TexelCopyTextureInfo {
++                            texture: &tex,
++                            mip_level: mip,
++                            origin: wgpu::Origin3d::ZERO,
++                            aspect: wgpu::TextureAspect::All,
++                        },
++                        &sheet_buf,
++                        wgpu::TexelCopyBufferLayout {
++                            offset: 0,
++                            bytes_per_row: Some(row_bytes as u32),
++                            rows_per_image: Some(sheet_mip_h),
++                        },
++                        wgpu::Extent3d {
++                            width: sheet_mip_w,
++                            height: sheet_mip_h,
++                            depth_or_array_layers: 1,
++                        },
++                    )
++                });
 +
 +                mip_offset_in_sprite += sprite_mip_row_bytes * mip_edge as usize;
 +            }
@@ -10647,6 +10744,62 @@ index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d
 +        .map(move |top| top..top.saturating_add(source_rows).min(height))
 +}
 +
++// Keep logical queued atlas payload bounded; the driver may allocate more.
++// A value of one restores the previous per-write drain policy for experiments.
++const ARM_ATLAS_BATCH_WRITES: usize = 4;
++const ARM_ATLAS_BATCH_BYTES: usize = 2 * 1024 * 1024;
++
++#[derive(Default)]
++struct AtlasUploadBatch {
++    writes: usize,
++    bytes: usize,
++    failed: bool,
++    skipped_writes: usize,
++    skipped_bytes: usize,
++}
++
++impl AtlasUploadBatch {
++    fn drain(&mut self, flush: &mut impl FnMut() -> Result<()>) -> Result<()> {
++        if self.failed { return Err("atlas upload batch already failed".into()); }
++        if self.writes != 0 {
++            if let Err(error) = flush() {
++                self.failed = true;
++                return Err(error);
++            }
++            self.writes = 0;
++            self.bytes = 0;
++        }
++        Ok(())
++    }
++
++    fn before_write(&mut self, bytes: usize, flush: &mut impl FnMut() -> Result<()>) -> Result<()> {
++        if self.failed { return Err("atlas upload batch already failed".into()); }
++        if bytes > ARM_ATLAS_BATCH_BYTES { return Err("atlas upload exceeds batch byte limit".into()); }
++        if self.writes == ARM_ATLAS_BATCH_WRITES || self.bytes > ARM_ATLAS_BATCH_BYTES - bytes {
++            self.drain(flush)?;
++        }
++        Ok(())
++    }
++
++    fn written(&mut self, bytes: usize, flush: &mut impl FnMut() -> Result<()>) -> Result<()> {
++        self.writes += 1;
++        self.bytes += bytes;
++        if self.writes == ARM_ATLAS_BATCH_WRITES || self.bytes == ARM_ATLAS_BATCH_BYTES {
++            self.drain(flush)?;
++        }
++        Ok(())
++    }
++}
++
++fn drain_atlas_uploads(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<()> {
++    let _poll = crate::spans::startup::operation("gpu.device.poll", "FL9_1 atlas batch wait");
++    device.poll(wgpu::PollType::Wait {
++        submission_index: Some(crate::spans::startup::time("gpu.queue.submit", || queue.submit([]))),
++        timeout: None,
++    })?;
++    Ok(())
++}
++
 +impl TiledAtlas {
 +    pub const MAX_WIDTH: u32 = ATLAS_COLS * ATLAS_TILE_DIM;
 +    pub const MAX_HEIGHT: u32 = ATLAS_ROWS * ATLAS_TILE_DIM;
@@ -10658,6 +10811,15 @@ index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d
 +        src_height: u32,
 +        rgba: &[u8],
 +    ) -> Result<Self> {
++        let _atlas = crate::spans::startup::step("fl91.tiled_atlas");
++        crate::spans::startup::counters(
++            "fl91.tiled_atlas.input",
++            &[
++                ("width", src_width as usize),
++                ("height", src_height as usize),
++                ("bytes", rgba.len()),
++            ],
++        );
 +        if src_width == 0 || src_height == 0 {
 +            return Err(format!("FL9_1 virtual atlas {src_width}x{src_height} is empty").into());
 +        }
@@ -10697,40 +10859,44 @@ index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d
 +                let used = tx0 < width && ty0 < height;
 +                active[idx] = used;
 +                let dim = if used { ATLAS_TILE_DIM } else { 1 };
-+                let tex = device.create_texture(&wgpu::TextureDescriptor {
-+                    label: Some("FL9_1 tiled atlas"),
-+                    size: wgpu::Extent3d {
-+                        width: dim,
-+                        height: dim,
-+                        depth_or_array_layers: 1,
-+                    },
-+                    mip_level_count: 1,
-+                    sample_count: 1,
-+                    dimension: wgpu::TextureDimension::D2,
-+                    format: wgpu::TextureFormat::Rgba8Unorm,
-+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-+                    view_formats: &[],
-+                });
-+                if !used {
-+                    queue.write_texture(
-+                        wgpu::TexelCopyTextureInfo {
-+                            texture: &tex,
-+                            mip_level: 0,
-+                            origin: wgpu::Origin3d::ZERO,
-+                            aspect: wgpu::TextureAspect::All,
-+                        },
-+                        &[0, 0, 0, 0],
-+                        wgpu::TexelCopyBufferLayout {
-+                            offset: 0,
-+                            bytes_per_row: Some(4),
-+                            rows_per_image: Some(1),
-+                        },
-+                        wgpu::Extent3d {
-+                            width: 1,
-+                            height: 1,
++                let tex = crate::spans::startup::time("gpu.texture.create", || {
++                    device.create_texture(&wgpu::TextureDescriptor {
++                        label: Some("FL9_1 tiled atlas"),
++                        size: wgpu::Extent3d {
++                            width: dim,
++                            height: dim,
 +                            depth_or_array_layers: 1,
 +                        },
-+                    );
++                        mip_level_count: 1,
++                        sample_count: 1,
++                        dimension: wgpu::TextureDimension::D2,
++                        format: wgpu::TextureFormat::Rgba8Unorm,
++                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
++                        view_formats: &[],
++                    })
++                });
++                if !used {
++                    crate::spans::startup::time("gpu.texture.write", || {
++                        queue.write_texture(
++                            wgpu::TexelCopyTextureInfo {
++                                texture: &tex,
++                                mip_level: 0,
++                                origin: wgpu::Origin3d::ZERO,
++                                aspect: wgpu::TextureAspect::All,
++                            },
++                            &[0, 0, 0, 0],
++                            wgpu::TexelCopyBufferLayout {
++                                offset: 0,
++                                bytes_per_row: Some(4),
++                                rows_per_image: Some(1),
++                            },
++                            wgpu::Extent3d {
++                                width: 1,
++                                height: 1,
++                                depth_or_array_layers: 1,
++                            },
++                        )
++                    });
 +                }
 +                views_vec.push(tex.create_view(&Default::default()));
 +                textures_vec.push(tex);
@@ -10749,21 +10915,37 @@ index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d
 +            active,
 +        };
 +        if cfg!(all(target_vendor = "uwp", target_arch = "arm")) {
-+            // Pack reload keeps the old renderer alive for rollback. Drain
-+            // each strip to bound CPU and queued upload staging on ARM32.
++            // Pack reload keeps the old renderer alive for rollback. Bound
++            // queued staging across strips and drain before returning.
++            let mut batch = AtlasUploadBatch::default();
++            let mut result = Ok(());
 +            for rows in arm32_atlas_source_strips(src_height, scale_y) {
 +                let begin = rows.start as usize * source_stride;
 +                let end = rows.end as usize * source_stride;
-+                atlas.queue_subrect(
++                result = atlas.queue_subrect(
 +                    queue,
 +                    0,
 +                    rows.start,
 +                    src_width,
 +                    rows.end - rows.start,
 +                    &rgba[begin..end],
-+                    Some(device),
-+                )?;
++                    Some((device, &mut batch)),
++                );
++                if result.is_err() { break; }
 +            }
++            // On traversal failure, still drain writes that were accepted.
++            // A failed poll is not retried because device loss may persist.
++            if !batch.failed {
++                let drain = batch.drain(&mut || drain_atlas_uploads(device, queue));
++                drain?;
++                result?;
++            } else {
++                result?;
++            }
++            crate::spans::startup::counters(
++                "fl91.atlas.zero_strips_skipped",
++                &[("writes", batch.skipped_writes), ("bytes", batch.skipped_bytes)],
++            );
 +        } else {
 +            atlas.queue_subrect(queue, 0, 0, src_width, src_height, rgba, None)?;
 +        }
@@ -10794,42 +10976,51 @@ index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d
 +        w: u32,
 +        h: u32,
 +        rgba: &[u8],
-+        flush: Option<&wgpu::Device>,
++        mut initial_batch: Option<(&wgpu::Device, &mut AtlasUploadBatch)>,
 +    ) -> Result<()> {
-+        let mut result = Ok(());
++        let mut result: Result<()> = Ok(());
 +        self.for_each_tile_subrect(x, y, w, h, rgba, |tex, tx, ty, copy_w, copy_h, staging| {
 +            if result.is_err() {
 +                return;
 +            }
-+            queue.write_texture(
-+                wgpu::TexelCopyTextureInfo {
-+                    texture: tex,
-+                    mip_level: 0,
-+                    origin: wgpu::Origin3d { x: tx, y: ty, z: 0 },
-+                    aspect: wgpu::TextureAspect::All,
-+                },
-+                staging,
-+                wgpu::TexelCopyBufferLayout {
-+                    offset: 0,
-+                    bytes_per_row: Some(copy_w * 4),
-+                    rows_per_image: Some(copy_h),
-+                },
-+                wgpu::Extent3d {
-+                    width: copy_w,
-+                    height: copy_h,
-+                    depth_or_array_layers: 1,
-+                },
-+            );
-+            if let Some(device) = flush {
-+                result = device
-+                    .poll(wgpu::PollType::Wait {
-+                        submission_index: Some(queue.submit([])),
-+                        timeout: None,
-+                    })
-+                    .map(|_| ());
++            if let Some((device, batch)) = initial_batch.as_mut() {
++                // Initial strips cover each fresh tile from row zero. Keep its
++                // first partial write so wgpu zero-initializes the untouched texels,
++                // including when the whole tile is transparent black.
++                if ty != 0 && staging.iter().all(|&byte| byte == 0) {
++                    batch.skipped_writes += 1;
++                    batch.skipped_bytes += staging.len();
++                    return;
++                }
++                result = batch.before_write(staging.len(), &mut || drain_atlas_uploads(device, queue));
++                if result.is_err() { return; }
++            }
++            crate::spans::startup::time("gpu.texture.write", || {
++                queue.write_texture(
++                    wgpu::TexelCopyTextureInfo {
++                        texture: tex,
++                        mip_level: 0,
++                        origin: wgpu::Origin3d { x: tx, y: ty, z: 0 },
++                        aspect: wgpu::TextureAspect::All,
++                    },
++                    staging,
++                    wgpu::TexelCopyBufferLayout {
++                        offset: 0,
++                        bytes_per_row: Some(copy_w * 4),
++                        rows_per_image: Some(copy_h),
++                    },
++                    wgpu::Extent3d {
++                        width: copy_w,
++                        height: copy_h,
++                        depth_or_array_layers: 1,
++                    },
++                )
++            });
++            if let Some((device, batch)) = initial_batch.as_mut() {
++                result = batch.written(staging.len(), &mut || drain_atlas_uploads(device, queue));
 +            }
 +        })?;
-+        result.map_err(Into::into)
++        result
 +    }
 +
 +    /// Stages `rgba` into command-encoder uploads at virtual atlas coordinates `(x, y)`.
@@ -10875,6 +11066,7 @@ index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d
 +        if w == 0 || h == 0 {
 +            return Ok(());
 +        }
++        let downsample_step = crate::spans::startup::step("fl91.atlas.downsample");
 +        let downsampled;
 +        let pixels = if self.scale_x > 1 || self.scale_y > 1 {
 +            let sx = self.scale_x;
@@ -10905,6 +11097,7 @@ index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d
 +        } else {
 +            rgba
 +        };
++        drop(downsample_step);
 +        let x_end = x.saturating_add(w).min(self.width);
 +        let y_end = y.saturating_add(h).min(self.height);
 +        if x >= x_end || y >= y_end {
@@ -10934,12 +11127,18 @@ index 0000000000000000000000000000000000000000..4dbefb338a465475d448c293fb703a2d
 +                let copy_w = ix1 - ix0;
 +                let copy_h = iy1 - iy0;
 +                let row_bytes = copy_w as usize * 4;
++                let pack_step = crate::spans::startup::step("fl91.atlas.allocate_pack");
 +                let mut staging = Vec::new();
 +                staging.try_reserve_exact(row_bytes * copy_h as usize)?;
 +                for sy in (iy0 - y)..(iy1 - y) {
 +                    let row_start = sy as usize * src_stride + (ix0 - x) as usize * 4;
 +                    staging.extend_from_slice(&pixels[row_start..row_start + row_bytes]);
 +                }
++                drop(pack_step);
++                crate::spans::startup::counters(
++                    "fl91.atlas.strip",
++                    &[("tile", idx), ("bytes", staging.len())],
++                );
 +                emit(
 +                    &self.textures[idx],
 +                    ix0 - tx0,
@@ -13624,10 +13823,9 @@ index d90cd826b8a65c6f27979e24b88169a9c1006a19..b2d072aa918fa92c14706fdcb16a0704
          let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
          // WGL can hang while creating a test instance on Windows (#5238).
 diff --git a/crates/horizon-client-render/src/gfx/upload.rs b/crates/horizon-client-render/src/gfx/upload.rs
-index 721d158f4..7677e889c 100644
 --- a/crates/horizon-client-render/src/gfx/upload.rs
 +++ b/crates/horizon-client-render/src/gfx/upload.rs
-@@ -11,6 +11,108 @@
+@@ -11,6 +11,113 @@
  //! title artwork loaded, and the world renderer staged it again beside the
  //! block sprites (#15608). Phones share that memory with the game.
  use std::num::NonZeroU64;
@@ -13646,18 +13844,21 @@ index 721d158f4..7677e889c 100644
 +    batch_layers: bool,
 +) -> wgpu::Texture {
 +    if !batch_layers {
-+        return device.create_texture_with_data(
-+            queue,
-+            desc,
-+            wgpu::util::TextureDataOrder::LayerMajor,
-+            data,
-+        );
++        return crate::spans::startup::time("gpu.texture.create_with_data", || {
++            device.create_texture_with_data(
++                queue,
++                desc,
++                wgpu::util::TextureDataOrder::LayerMajor,
++                data,
++            )
++        });
 +    }
 +    debug_assert_eq!(desc.dimension, wgpu::TextureDimension::D2);
 +    debug_assert_eq!(desc.format, wgpu::TextureFormat::Rgba8Unorm);
 +    let mut copy_desc = desc.clone();
 +    copy_desc.usage |= wgpu::TextureUsages::COPY_DST;
-+    let texture = device.create_texture(&copy_desc);
++    let texture =
++        crate::spans::startup::time("gpu.texture.create", || device.create_texture(&copy_desc));
 +    let layers = desc.size.depth_or_array_layers as usize;
 +    let sizes: Vec<usize> = (0..desc.mip_level_count)
 +        .map(|mip| {
@@ -13673,29 +13874,31 @@ index 721d158f4..7677e889c 100644
 +        for first in (0..layers).step_by(64) {
 +            let count = (layers - first).min(64);
 +            let bytes = gather_mip_layers(data, layer_stride, mip_offset, mip_bytes, first, count);
-+            queue.write_texture(
-+                wgpu::TexelCopyTextureInfo {
-+                    texture: &texture,
-+                    mip_level: mip as u32,
-+                    origin: wgpu::Origin3d {
-+                        x: 0,
-+                        y: 0,
-+                        z: first as u32,
++            crate::spans::startup::time("gpu.texture.write", || {
++                queue.write_texture(
++                    wgpu::TexelCopyTextureInfo {
++                        texture: &texture,
++                        mip_level: mip as u32,
++                        origin: wgpu::Origin3d {
++                            x: 0,
++                            y: 0,
++                            z: first as u32,
++                        },
++                        aspect: wgpu::TextureAspect::All,
 +                    },
-+                    aspect: wgpu::TextureAspect::All,
-+                },
-+                &bytes,
-+                wgpu::TexelCopyBufferLayout {
-+                    offset: 0,
-+                    bytes_per_row: Some(width * 4),
-+                    rows_per_image: Some(height),
-+                },
-+                wgpu::Extent3d {
-+                    width,
-+                    height,
-+                    depth_or_array_layers: count as u32,
-+                },
-+            );
++                    &bytes,
++                    wgpu::TexelCopyBufferLayout {
++                        offset: 0,
++                        bytes_per_row: Some(width * 4),
++                        rows_per_image: Some(height),
++                    },
++                    wgpu::Extent3d {
++                        width,
++                        height,
++                        depth_or_array_layers: count as u32,
++                    },
++                )
++            });
 +        }
 +        mip_offset += mip_bytes;
 +    }
@@ -13736,7 +13939,7 @@ index 721d158f4..7677e889c 100644
  
  /// Large enough for a tick of animated sprites at 16x16 with every mip level.
  const CHUNK: u64 = 1 << 20;
-@@ -18,6 +120,7 @@ const CHUNK: u64 = 1 << 20;
+@@ -18,6 +125,7 @@
  pub struct Uploads {
      belt: wgpu::util::StagingBelt,
      chunk: u64,
@@ -13744,21 +13947,21 @@ index 721d158f4..7677e889c 100644
  }
  
  impl Uploads {
-@@ -30,8 +133,13 @@ impl Uploads {
+@@ -30,7 +138,12 @@
          Self {
              belt: wgpu::util::StagingBelt::new(device.clone(), chunk),
              chunk,
+-        }
 +            device_lost: None,
-         }
-     }
++        }
++    }
 +    /// Associate this belt with its renderer's device-loss state.
 +    pub fn set_device_lost_flag(&mut self, lost: Arc<AtomicBool>) {
 +        self.device_lost = Some(lost);
-+    }
+     }
      /// A mapped staging slice of at least `size` bytes. The belt gives a
      /// write larger than its chunk a buffer of exactly that size, keeps it for
-     /// good and only reuses it for writes that fit: an upload that grows a
-@@ -39,13 +147,28 @@ impl Uploads {
+@@ -39,13 +152,28 @@
      /// buffer each frame until the game ran out of memory (#2826). Rounded up
      /// to a power of two, the large buffers it keeps are reused, one per
      /// doubling.
@@ -13790,7 +13993,7 @@ index 721d158f4..7677e889c 100644
      }
      /// Copy tightly packed RGBA8 `pixels` (`width` by `height`) into one mip
      /// level of one array layer, padding rows to the copy alignment.
-@@ -65,16 +188,28 @@ impl Uploads {
+@@ -65,15 +193,27 @@
          };
          let alignment = NonZeroU64::new(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT))
              .expect("non-zero alignment");
@@ -13816,14 +14019,13 @@ index 721d158f4..7677e889c 100644
                  view.slice(i * padded..i * padded + row)
                      .copy_from_slice(src);
              }
-         }
++        }
 +        if device_lost() {
 +            return;
-+        }
+         }
          encoder.copy_buffer_to_texture(
              wgpu::TexelCopyBufferInfo {
-                 buffer: slice.buffer(),
-@@ -112,13 +247,26 @@ impl Uploads {
+@@ -112,13 +252,26 @@
              "buffer upload at {offset} of {size} bytes must be 4-byte aligned"
          );
          let alignment = NonZeroU64::new(wgpu::COPY_BUFFER_ALIGNMENT).expect("non-zero alignment");
@@ -13856,7 +14058,121 @@ index 721d158f4..7677e889c 100644
      }
      /// Close this frame's staging buffers: they come back for reuse once the
      /// encoder's submission finishes on the GPU.
-@@ -230,6 +378,15 @@ mod tests {
+@@ -130,7 +283,7 @@
+ /// About how much one band stages; a large upload holds at most about two.
+ const BAND: usize = 8 << 20;
+ 
+-/// `device.create_texture_with_data(queue, desc, LayerMajor, data)`, staged a
++/// `crate::spans::startup::time("gpu.texture.create_with_data", || device.create_texture_with_data(queue, desc, LayerMajor, data))`, staged a
+ /// band at a time: each band is submitted, and the one before waited for, so
+ /// its staging buffer is freed before the next is written.
+ pub(crate) fn create_texture_with_data(
+@@ -139,6 +292,16 @@
+     desc: &wgpu::TextureDescriptor<'_>,
+     data: &[u8],
+ ) -> wgpu::Texture {
++    let _upload =
++        crate::spans::startup::operation("gpu.texture.upload", desc.label.unwrap_or("unlabelled"));
++    crate::spans::startup::counters(
++        "gpu.texture.upload.input",
++        &[
++            ("bytes", data.len()),
++            ("width", desc.size.width as usize),
++            ("height", desc.size.height as usize),
++        ],
++    );
+     create_banded(device, queue, desc, data, BAND)
+ }
+ 
+@@ -156,16 +319,19 @@
+         || desc.format.block_dimensions() != (1, 1)
+         || desc.dimension != wgpu::TextureDimension::D2
+     {
+-        return device.create_texture_with_data(
+-            queue,
+-            desc,
+-            wgpu::util::TextureDataOrder::LayerMajor,
+-            data,
+-        );
++        return crate::spans::startup::time("gpu.texture.create_with_data", || {
++            device.create_texture_with_data(
++                queue,
++                desc,
++                wgpu::util::TextureDataOrder::LayerMajor,
++                data,
++            )
++        });
+     }
+     let mut desc = desc.clone();
+     desc.usage |= wgpu::TextureUsages::COPY_DST;
+-    let texture = device.create_texture(&desc);
++    let texture =
++        crate::spans::startup::time("gpu.texture.create", || device.create_texture(&desc));
+     let (mut offset, mut staged, mut previous) = (0, 0, None);
+     // The order `create_texture_with_data` reads `LayerMajor` data in.
+     for layer in 0..desc.array_layer_count() {
+@@ -182,32 +348,37 @@
+                 let Some(texels) = data.get(offset..offset + bytes) else {
+                     return texture;
+                 };
+-                queue.write_texture(
+-                    wgpu::TexelCopyTextureInfo {
+-                        texture: &texture,
+-                        mip_level: mip,
+-                        origin: wgpu::Origin3d { x: 0, y, z: layer },
+-                        aspect: wgpu::TextureAspect::All,
+-                    },
+-                    texels,
+-                    wgpu::TexelCopyBufferLayout {
+-                        offset: 0,
+-                        bytes_per_row: Some(row as u32),
+-                        rows_per_image: Some(rows),
+-                    },
+-                    wgpu::Extent3d {
+-                        width: size.width,
+-                        height: rows,
+-                        depth_or_array_layers: 1,
+-                    },
+-                );
++                crate::spans::startup::time("gpu.texture.write", || {
++                    queue.write_texture(
++                        wgpu::TexelCopyTextureInfo {
++                            texture: &texture,
++                            mip_level: mip,
++                            origin: wgpu::Origin3d { x: 0, y, z: layer },
++                            aspect: wgpu::TextureAspect::All,
++                        },
++                        texels,
++                        wgpu::TexelCopyBufferLayout {
++                            offset: 0,
++                            bytes_per_row: Some(row as u32),
++                            rows_per_image: Some(rows),
++                        },
++                        wgpu::Extent3d {
++                            width: size.width,
++                            height: rows,
++                            depth_or_array_layers: 1,
++                        },
++                    )
++                });
+                 (offset, staged, y) = (offset + bytes, staged + bytes, y + rows);
+                 if staged >= band {
+-                    let index = queue.submit([]);
++                    let index =
++                        crate::spans::startup::time("gpu.queue.submit", || queue.submit([]));
+                     if let Some(earlier) = previous.replace(index) {
+-                        let _ = device.poll(wgpu::PollType::Wait {
+-                            submission_index: Some(earlier),
+-                            timeout: None,
++                        let _ = crate::spans::startup::time("gpu.device.poll", || {
++                            device.poll(wgpu::PollType::Wait {
++                                submission_index: Some(earlier),
++                                timeout: None,
++                            })
+                         });
+                     }
+                     staged = 0;
+@@ -230,6 +401,15 @@
  
      /// Every mip level of one layer, read back as tightly packed RGBA8.
      fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
@@ -13872,7 +14188,7 @@ index 721d158f4..7677e889c 100644
          let mut out = Vec::new();
          for level in 0..texture.mip_level_count() {
              let edge = texture.width() >> level;
-@@ -245,7 +402,11 @@ mod tests {
+@@ -245,7 +425,11 @@
                  wgpu::TexelCopyTextureInfo {
                      texture,
                      mip_level: level,
@@ -13885,10 +14201,12 @@ index 721d158f4..7677e889c 100644
                      aspect: wgpu::TextureAspect::All,
                  },
                  wgpu::TexelCopyBufferInfo {
-@@ -275,6 +436,39 @@ mod tests {
+@@ -273,6 +457,39 @@
+             }
+         }
          out
-     }
- 
++    }
++
 +    #[test]
 +    fn batched_array_upload_matches_layer_major_upload() {
 +        let Some((device, queue)) = device() else {
@@ -13920,11 +14238,9 @@ index 721d158f4..7677e889c 100644
 +                "layer {layer}"
 +            );
 +        }
-+    }
-+
+     }
+ 
      #[test]
-     fn belt_uploads_match_queue_writes_on_every_mip_level() {
-         let _gpu = crate::gfx::test_gpu::lock();
 diff --git a/crates/horizon-client-render/src/gfx/weather.rs b/crates/horizon-client-render/src/gfx/weather.rs
 index 7cf8a3c3a636543696e96aa9cf961579e5b3d094..54a8957520c7f3e2468f5640d9251d569e5f192d 100644
 --- a/crates/horizon-client-render/src/gfx/weather.rs
@@ -19308,7 +19624,7 @@ index 31d39f571c6dfad972d49c1c803f86570d561fe5..d8a03d36c9f5e26b44d6a87b492b5a9f
              self.tick_native_shader_pack(&path);
          } else if let Some(renderer) = &mut self.renderer
 diff --git a/crates/horizon-client/src/game/interface/startup_menu.rs b/crates/horizon-client/src/game/interface/startup_menu.rs
-index 8ad8b7e4e..8f86daaf6 100644
+index 8ad8b7e..51eb6a1 100644
 --- a/crates/horizon-client/src/game/interface/startup_menu.rs
 +++ b/crates/horizon-client/src/game/interface/startup_menu.rs
 @@ -3,6 +3,7 @@
@@ -19677,6 +19993,15 @@ index 8ad8b7e4e..8f86daaf6 100644
              boot: horizon_client::hud::HudAtlas::boot(),
              gui: None,
              settings: Settings::default(),
+@@ -1569,6 +1836,8 @@ mod tests {
+             delivered: false,
+             handle: None,
+             shown: false,
++            #[cfg(target_vendor = "uwp")]
++            boot_frame_started: None,
+             ui_at: None,
+             title_drawn: false,
+             menu: StartupMenu::default(),
 diff --git a/crates/horizon-client/src/game/interface/touch.rs b/crates/horizon-client/src/game/interface/touch.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..6441fc00064c6bdee1a395dcd869182005ff1e34
@@ -20966,13 +21291,364 @@ index 7382ee0655e940e64502b5a7d5e0d49cfdaa9b75..8b32fb54ad15f0469f7fe8e6a1f0f622
              return Ok(());
          }
 diff --git a/crates/horizon-client/src/game/runtime/control.rs b/crates/horizon-client/src/game/runtime/control.rs
-index 9ba700236dec413cf485168703e298be567659ab..aa19f12fc9aedb130b0a587d90031cf9cc3335e3 100644
 --- a/crates/horizon-client/src/game/runtime/control.rs
 +++ b/crates/horizon-client/src/game/runtime/control.rs
-@@ -1581,6 +1581,23 @@ impl Game<'_> {
+@@ -200,6 +200,9 @@
+         }
+     }
+     pub(super) fn poll_control(&mut self, event_loop: &dyn EventLoopCtl) {
++        // Revoke deferred replies and held input before any agent work advances.
++        #[cfg(target_vendor = "uwp")]
++        self.poll_hosted_control(event_loop);
+         if let Some((deadline, reply, raw)) = self.pending_bench.take() {
+             if Instant::now() >= deadline {
+                 let mut summary = self.summary_with_passes();
+@@ -240,6 +243,52 @@
+             self.ui
+                 .options
+                 .set_agent_status(self.agent_status_lines(), self.repro.recording_active());
++        }
++    }
++
++    /// Embedded MCP feeds the existing command handlers on this thread only.
++    /// A long handler cannot be preempted; count/time limits bound admission.
++    #[cfg(target_vendor = "uwp")]
++    fn poll_hosted_control(&mut self, event_loop: &dyn EventLoopCtl) {
++        let started = Instant::now();
++        for _ in 0..4 {
++            if started.elapsed() >= Duration::from_millis(2) {
++                break;
++            }
++            let no_ai = self.settings.extras.no_ai || horizon_client::control::hosted_mcp_no_ai();
++            let ready = self.pending_save.is_none();
++            let (request, revoked) = horizon_client::control::poll_hosted_mcp(no_ai, ready);
++            if revoked || no_ai {
++                self.revoke_hosted_agent_work();
++                if let Some(request) = request {
++                    let _ = request.reply.send(json!({ "error": "remote control authorization revoked", "cancelled": true }).to_string());
++                }
++                break;
++            }
++            let Some(request) = request else {
++                break;
++            };
++            if !ready {
++                let _ = request
++                    .reply
++                    .send(json!({ "error": "game is saving; retry when ready" }).to_string());
++                break;
++            }
++            if request.line.is_empty()
++                || request.line.len() > 65536
++                || request.line.contains(['\r', '\n', '\0'])
++            {
++                let _ = request
++                    .reply
++                    .send(json!({ "error": "invalid embedded control command" }).to_string());
++                continue;
++            }
++            self.note_socket_line(&request.line);
++            self.agent_command_seen();
++            self.answer(request, event_loop);
++            if self.pending_save.is_some() {
++                break;
++            }
+         }
+     }
+ 
+@@ -344,10 +393,15 @@
+         // editor or a screen consumes the key, there is no world, or a
+         // command handler returns an error: a lost release keeps Shift down.
+         let released = released_modifier(line);
++        #[cfg(target_vendor = "uwp")]
++        if let Some((key, "up" | "tap")) = socket_key(line) {
++            // Remove this owner before its mapped mouse release is evaluated.
++            self.mcp_agent_raw_keys.remove(&key);
++        }
+         // The socket's own key, mouse and typing commands are input, as the window's events are.
+         let input = matches!(
+             line.split_whitespace().next(),
+-            Some("key" | "mouse" | "type")
++            Some("key" | "mouse" | "type" | "type-structured-v1")
+         );
+         let result = self.with_user_input(input, |game| {
+             game.control_command_inner(line, reply, event_loop)
+@@ -355,10 +409,36 @@
+         self.settle_title_mode();
+         // After handling, as the window's: the mods' mappings and `input_key` hear the key.
+         if let Some((key, action)) = socket_key(line) {
++            #[cfg(target_vendor = "uwp")]
++            {
++                // A synthesized release cannot release the same physical key
++                // held by the player. A tap still emits its press/click.
++                let real_held = self.mcp_real_raw_keys.contains(&key);
++                if real_held {
++                    self.physical_keys.insert(key);
++                    self.modifiers |= horizon_client_input::modifiers::with_agent_keys(self.mcp_real_modifiers, &self.mcp_real_raw_keys);
++                }
++                self.with_user_input(true, |game| {
++                    if real_held { game.socket_key_input_preserving_mapping(key, action); }
++                    else { game.socket_key_input(key, action); }
++                });
++                if matches!(action, "down" | "repeat") { self.mcp_agent_raw_keys.insert(key); }
++                else { self.mcp_agent_raw_keys.remove(&key); }
++            }
++            #[cfg(not(target_vendor = "uwp"))]
+             self.with_user_input(true, |game| game.socket_key_input(key, action));
+         }
+         if let Some(key) = released {
+             self.press_modifier_key(key, false);
++        }
++        #[cfg(target_vendor = "uwp")]
++        if let Some((key, _)) = socket_key(line) {
++            if self.mcp_agent_raw_keys.contains(&key) {
++                self.physical_keys.insert(key);
++            } else {
++                horizon_client_input::modifiers::release_agent_physical(&mut self.physical_keys, &self.mcp_real_raw_keys, key);
++            }
++            self.modifiers = self.mcp_combined_modifiers();
+         }
+         result
+     }
+@@ -370,6 +450,119 @@
+         if let Err(e) = self.control_command(line, &reply, event_loop) {
+             log::warn!("Horizon: replay: {line}: {e}");
+         }
++    }
++
++    // Candidate method for the actual pinned Game control implementation.
++    fn structured_type_overlay_quiet(&self) -> bool {
++        self.book.is_none() && self.sign_edit.is_none() && !self.dialog_open()
++            && self.command_prompt.is_none() && self.link_prompt.is_none()
++            && self.code_of_conduct.is_none() && self.server_packs.prompt.is_none()
++            && !self.split_setup_open() && !self.split_profiles_open()
++    }
++    fn structured_type_title_owner(&self) -> bool {
++        title_owns_text(&self.screen, self.title.is_some()) && self.structured_type_overlay_quiet()
++    }
++    fn structured_type(&mut self, args: horizon_client::control::structured_type::Args) -> Result<Option<Value>> {
++        use horizon_client::control::structured_type::Field;
++        let (field, replace, text) = args.into_parts();
++        // Confirmation/link/code/pack prompts own input above dialogs and screens.
++        // No structured text is routed through these non-text prompt layers.
++        if self.command_prompt.is_some() || self.link_prompt.is_some()
++            || self.code_of_conduct.is_some() || self.server_packs.prompt.is_some() {
++            return Err("structured typing does not support this prompt".into());
++        }
++        // This joining-player page precedes the retained title in the pinned handler.
++        if self.split_profiles_open() && !self.dialog_open() && self.book.is_none() && self.sign_edit.is_none() {
++            if field.is_some() || replace { return Err("field/replace do not select a split profile field".into()); }
++            self.ui.options.split_profiles.type_text(&text);
++            return Ok(Some(json!({"ok":true,"menu":self.title_value()})));
++        }
++        // A retained title alone does not own text. Refuse unqualified modal layers
++        // instead of mutating its hidden field while hooks observe another screen.
++        if self.structured_type_title_owner() {
++            {
++                let title = self.title.as_mut().ok_or("no title screen")?;
++                if title.preparing() { return Err("title is preparing; no text field is editable".into()); }
++                if let Some(field) = field {
++                    match &mut title.mode {
++                        horizon_client::title::Mode::Create { focus, options, .. } => {
++                            match field {
++                                Field::Name => { options.tab = 0; *focus = 0; }
++                                Field::Seed => { options.tab = 1; *focus = 1; }
++                            }
++                        }
++                        horizon_client::title::Mode::Edit { focused, .. } if field == Field::Name => *focused = true,
++                        _ => return Err("field works only on create-world or edit-world".into()),
++                    }
++                }
++                let mut editable = false;
++                let focused = title.edit_focused_text_field(|edit| {
++                    editable = edit.editable;
++                    if editable && replace {
++                        // Use the real EditBox editing operations: no arbitrary 64-key loop,
++                        // no set_value bypass of a read-only field's editable check.
++                        edit.set_cursor(0, false);
++                        edit.move_cursor_to_end(true);
++                        edit.delete_chars(-1);
++                    }
++                });
++                if !focused || !editable { return Err("no editable title text field".into()); }
++            }
++            let mut typed = Ok(());
++            self.screen_text_each(&text, |game, c| {
++                if typed.is_err() { return; }
++                if !game.structured_type_title_owner() {
++                    typed = Err("typing target changed during the character hook".into());
++                    return;
++                }
++                typed = game.type_chars_into_screen(c);
++            });
++            typed?;
++            return Ok(Some(json!({"ok":true,"menu":self.title_value()})));
++        }
++        // These selectors are documented only for title fields. Reject before mutation.
++        if field.is_some() || replace { return Err("field/replace require a title text field".into()); }
++        if self.title.is_some() {
++            // The actual helper routes Options text to its own validators and never
++            // to a title retained underneath. Other retained-title overlays remain
++            // explicitly unsupported in this prototype.
++            if !self.structured_type_overlay_quiet() || self.screen != Screen::Options {
++                return Err("structured typing does not support this overlay over the title".into());
++            }
++            self.narration.keyboard_action();
++            let mut typed = Ok(());
++            self.screen_text_each(&text, |game, c| {
++                if typed.is_err() { return; }
++                if game.screen != Screen::Options || !game.structured_type_overlay_quiet() {
++                    typed = Err("typing target changed during the character hook".into());
++                    return;
++                }
++                typed = game.type_chars_into_screen(c);
++            });
++            typed?;
++            return Ok(Some(json!({"ok":true})));
++        }
++        if self.dialog_open() {
++            // Warning/waiting/no-input screens must never edit a retained dialog
++            // or let text fall through to the screen underneath.
++            if !self.dialog_starts_typing() || !self.dialog_type(&text) {
++                return Err("the visible dialog has no editable text target".into());
++            }
++            return Ok(Some(json!({"ok":true})));
++        }
++        self.require_world()?;
++        self.narration.keyboard_action();
++        let mut typed = Ok(());
++        self.screen_text_each(&text, |game, c| {
++            if typed.is_err() { return; }
++            if game.prompt_open() {
++                typed = Err("typing target changed during the character hook".into());
++                return;
++            }
++            typed = game.type_into_screen(c);
++        });
++        typed?;
++        Ok(Some(json!({"ok":true})))
+     }
+ 
+     fn control_command_inner(
+@@ -385,6 +578,10 @@
+         }
+         if self.pending_save.is_some() && words.first() != Some(&"quit") {
+             return Err("a world save is in progress".into());
++        }
++        if let Some(payload) = line.strip_prefix(horizon_client::control::structured_type::PREFIX) {
++            let args = horizon_client::control::structured_type::Args::parse_payload(payload)?;
++            return self.structured_type(args);
+         }
+         let arg = |i: usize| {
+             words
+@@ -856,6 +1053,13 @@
+                 ok()
+             }
+             "release" => {
++                #[cfg(target_vendor = "uwp")]
++                {
++                    self.revoke_hosted_agent_work();
++                    return ok();
++                }
++                #[cfg(not(target_vendor = "uwp"))]
++                {
+                 self.keys.clear();
+                 self.physical_keys.clear();
+                 self.native_input.mappings.set_all_up();
+@@ -879,6 +1083,7 @@
+                 self.left = false;
+                 self.right = false;
+                 ok()
++                }
+             }
+             "mouse" => {
+                 let button = match arg(1)? {
+@@ -900,11 +1105,22 @@
+                     self.pad_radial_cancel();
+                 }
+                 let action = arg(2)?;
++                #[cfg(target_vendor = "uwp")]
++                let physical_mouse = self.physical_buttons.contains(&button);
+                 if matches!(action, "down" | "click") {
+                     self.mod_mappings_button(button, true);
+                 }
+                 if matches!(action, "up" | "click") {
++                    #[cfg(target_vendor = "uwp")]
++                    if !physical_mouse { self.mod_mappings_button(button, false); }
++                    #[cfg(not(target_vendor = "uwp"))]
+                     self.mod_mappings_button(button, false);
++                }
++                #[cfg(target_vendor = "uwp")]
++                match action {
++                    "down" => { self.mcp_agent_mouse_buttons.insert(button); }
++                    "up" | "click" => { self.mcp_agent_mouse_buttons.remove(&button); }
++                    _ => {}
+                 }
+                 match action {
+                     "down" => {
+@@ -912,11 +1128,17 @@
+                         self.mouse_mapping(button, true, Source::Agent)?
+                     }
+                     "up" => {
++                        #[cfg(target_vendor = "uwp")]
++                        if !self.mcp_real_mouse_hold(button) { self.extras_mouse(button, false); }
++                        #[cfg(not(target_vendor = "uwp"))]
+                         self.extras_mouse(button, false);
+                         self.mouse_mapping(button, false, Source::Agent)?
+                     }
+                     "click" => {
+                         self.extras_mouse(button, true);
++                        #[cfg(target_vendor = "uwp")]
++                        if !self.mcp_real_mouse_hold(button) { self.extras_mouse(button, false); }
++                        #[cfg(not(target_vendor = "uwp"))]
+                         self.extras_mouse(button, false);
+                         self.mouse_mapping(button, true, Source::Agent)?;
+                         self.mouse_mapping(button, false, Source::Agent)?;
+@@ -1104,6 +1326,25 @@
+                     self.set_screen(Screen::Playing);
+                 }
+                 ok()
++            }
++            #[cfg(target_vendor = "uwp")]
++            "screenshot-mcp" => {
++                if words.len() != 1 {
++                    return Err("embedded screenshots do not accept a path".into());
++                }
++                let renderer = self.renderer.as_mut().ok_or("no renderer yet")?;
++                if self.pending_screenshot.is_some() || renderer.screenshot_in_flight() {
++                    return Err("a screenshot is already pending".into());
++                }
++                renderer.screenshot = Some(horizon_client::gfx::ScreenshotRequest {
++                    path: std::path::PathBuf::new(),
++                    size: None,
++                    scaled: false,
++                    background: false,
++                });
++                self.pending_mcp_screenshot = true;
++                self.pending_screenshot = Some(reply.clone());
++                Ok(None)
+             }
+             "screenshot" => {
+                 let renderer = self.renderer.as_mut().ok_or("no renderer yet")?;
+@@ -1426,7 +1667,12 @@
+     /// `key ... up`: the script lets go. What it pressed as the keyboard's stand-in goes with it
+     /// (a fixture's untagged press), and a controller's hold stays.
+     fn control_key_up(&mut self, key: KeyCode) {
++        #[cfg(target_vendor = "uwp")]
++        if self.mcp_agent_raw_keys.iter().any(|raw| self.settings.keys.translate_all(*raw).contains(&Ok(key))) {
++            return;
++        }
+         self.keys.release(&key, Source::Agent);
++        #[cfg(not(target_vendor = "uwp"))]
+         self.keys.release(&key, Source::Keyboard);
+     }
+ 
+@@ -1579,6 +1825,23 @@
+                 "vertex_bytes_split": r.vertex_bytes_split(),
+                 "gpu_allocated_bytes": memory.as_ref().map(|m| m.total_allocated_bytes),
                  "gpu_reserved_bytes": memory.as_ref().map(|m| m.total_reserved_bytes),
-             })
-         });
++            })
++        });
 +        // The native UWP D3D11 renderer does not have a wgpu Renderer. Expose
 +        // its adapter and viewport too, so the benchmark can begin and label
 +        // the backend without inventing a driver version.
@@ -20988,11 +21664,9 @@ index 9ba700236dec413cf485168703e298be567659ab..aa19f12fc9aedb130b0a587d90031cf9
 +                    "backend": "dx11",
 +                    "size": r.viewport_size(),
 +                })
-+            })
-+        });
+             })
+         });
          // The keyboard as the OS reports it (screens read Shift and Ctrl here).
-         let mut physical_keys: Vec<_> = self
-             .physical_keys
 diff --git a/crates/horizon-client/src/game/runtime/frame_autotune.rs b/crates/horizon-client/src/game/runtime/frame_autotune.rs
 index 37af01257cc43250e948e85c94416ee353fe9881..af062f80a49002e36dd3bbd8fb77f744bd036a68 100644
 --- a/crates/horizon-client/src/game/runtime/frame_autotune.rs
@@ -21106,7 +21780,7 @@ index 1bf6a360b7b3b6e1924c167ba64a2d26a246c45f..f812a9667977037b5255c1aad869bb3d
              Err(e) => eprintln!("Horizon: not signed in: {e}"),
          }
 diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
-index 8489455ddbba7025346278bbb2c72a953c013a28..a9802e74dfce5e07796907c56627e1e7f87d106a 100644
+index 8489455..7f84ca5 100644
 --- a/crates/horizon-client/src/game/runtime/loading_screen.rs
 +++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
 @@ -52,6 +52,18 @@ pub(super) fn run_event_loop(mut game: Game<'_>) -> Result<()> {
@@ -21128,7 +21802,42 @@ index 8489455ddbba7025346278bbb2c72a953c013a28..a9802e74dfce5e07796907c56627e1e7
      /// The boot screen's atlas, until the pack's GUI atlas replaces it.
      pub(super) boot: horizon_client::hud::HudAtlas,
      pub(super) gui: Option<UiResources>,
-@@ -126,7 +138,7 @@ impl Loading {
+@@ -70,6 +82,9 @@ pub(super) struct Loading {
+     pub(super) delivered: bool,
+     pub(super) handle: Option<JoinHandle<()>>,
+     pub(super) shown: bool,
++    /// Retry the first boot presentation before consuming a queued title bundle.
++    #[cfg(target_vendor = "uwp")]
++    pub(super) boot_frame_started: Option<Instant>,
+     /// When the menu bundle arrived (`set_ui`), and whether a title frame with
+     /// it was presented since: the world renderer waits for that frame
+     /// (`ready_for_handoff`).
+@@ -86,9 +101,21 @@
+     /// the title is on the screen holds the title back by that build. Wait for
+     /// one title frame first, unless a world is waiting to open.
+     pub(super) fn ready_for_handoff(&self) -> bool {
+-        self.title_drawn
+-            || self.menu.pending.is_some()
+-            || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
++        // Keep the startup renderer and event loop alive until the worker has
++        // stopped. Initial client setup joins this worker before publishing
++        // models, so handing off earlier would block the window thread.
++        // Finished failures/panics must hand off too, so normal error handling
++        // reports them instead of leaving the menu waiting indefinitely.
++        let rest_finished = self
++            .loaded
++            .as_ref()
++            .and_then(|result| result.as_ref().ok())
++            .and_then(|loaded| loaded.rest_loader.as_ref())
++            .is_none_or(|loader| loader.handle.is_finished());
++        rest_finished
++            && (self.title_drawn
++                || self.menu.pending.is_some()
++                || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT))
+     }
+     pub(super) fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+         if self.window.is_some() {
+@@ -126,7 +153,7 @@ impl Loading {
              }
          };
          horizon_client::window::settle_created_fullscreen(&window, fullscreen);
@@ -21137,7 +21846,7 @@ index 8489455ddbba7025346278bbb2c72a953c013a28..a9802e74dfce5e07796907c56627e1e7
          if let Some(hwnd) = hwnd(&window) {
              horizon_threads::system_menu::suppress(hwnd);
          }
-@@ -136,7 +148,7 @@ impl Loading {
+@@ -136,7 +163,7 @@ impl Loading {
          // keep repainting it as the console's lines arrive; the wgpu frames
          // redraw the same design when they start. GDI is unsafe:
          // horizon-threads holds it (this crate forbids unsafe code).
@@ -21146,16 +21855,30 @@ index 8489455ddbba7025346278bbb2c72a953c013a28..a9802e74dfce5e07796907c56627e1e7
          // In the fonts given to `menu_style`; with none, the window stays as it is.
          let boot_paint_stop = hwnd(&window)
              .zip(horizon_client::menu_style::get().fonts)
-@@ -169,7 +181,7 @@ impl Loading {
+@@ -158,6 +185,7 @@ impl Loading {
+             });
+         let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
+         let boot_step = startup::step("renderer.boot");
++        startup::mark("renderer.boot.begin");
+         match loading_renderer(
+             window.clone(),
+             offscreen,
+@@ -169,7 +197,9 @@ impl Loading {
          ) {
              Ok(r) => self.renderer = Some(r),
              Err(e) => {
 -                #[cfg(target_os = "windows")]
++                startup::mark("renderer.boot.error");
++                startup::mark("renderer.boot.end");
 +                #[cfg(all(target_os = "windows", not(target_vendor = "uwp")))]
                  if let Some(stop) = &boot_paint_stop {
                      stop.store(true, std::sync::atomic::Ordering::Relaxed);
                  }
-@@ -181,12 +193,22 @@ impl Loading {
+@@ -178,15 +208,34 @@ impl Loading {
+                 return;
+             }
+         }
++        startup::mark("renderer.boot.end");
          drop(boot_step);
          // The wgpu frames take the window over: stop the boot paint thread
          // before the first one presents.
@@ -21166,6 +21889,14 @@ index 8489455ddbba7025346278bbb2c72a953c013a28..a9802e74dfce5e07796907c56627e1e7
          }
  
          self.window = Some(window);
++        // UWP starts with no redraw queued. Present the boot screen before
++        // AboutToWait can consume an already-ready menu bundle and replace
++        // its renderer; that work can take seconds on a phone.
++        #[cfg(target_vendor = "uwp")]
++        {
++            self.boot_frame_started = Some(Instant::now());
++            self.draw();
++        }
 +        #[cfg(all(target_vendor = "uwp", feature = "uwp-controller"))]
 +        if self.settings.controller.enabled {
 +            self.controller = match crate::uwp_controller::ControllerTest::new() {
@@ -21179,7 +21910,7 @@ index 8489455ddbba7025346278bbb2c72a953c013a28..a9802e74dfce5e07796907c56627e1e7
      }
      pub(super) fn window_event(
          &mut self,
-@@ -197,11 +219,25 @@ impl Loading {
+@@ -197,11 +246,25 @@ impl Loading {
          if self.window.as_ref().is_none_or(|w| w.id() != id) {
              return;
          }
@@ -21205,7 +21936,69 @@ index 8489455ddbba7025346278bbb2c72a953c013a28..a9802e74dfce5e07796907c56627e1e7
      }
      /// The menu bundle arrived: rebuild the loading screen with the real atlas
      /// and title panorama.
-@@ -269,6 +305,11 @@ impl Loading {
+@@ -229,6 +292,7 @@ impl Loading {
+         }
+         let bundle = self.gui.as_ref().expect("the menu bundle was just set");
+         let _step = startup::step("renderer.title_artwork");
++        startup::mark("renderer.title_artwork.begin");
+         match loading_renderer(
+             window,
+             offscreen,
+@@ -246,11 +310,41 @@ impl Loading {
+                     gui.atlas.pack_pixels();
+                 }
+             }
+-            Err(e) => self.error = Some(e),
++            Err(e) => {
++                startup::mark("renderer.title_artwork.error");
++                self.error = Some(e);
++            }
+         }
++        startup::mark("renderer.title_artwork.end");
+         // The title frame's wait starts once its renderer is built.
+         self.ui_at = Some(Instant::now());
+     }
++    /// Keep the boot renderer for skipped/failed frames, but never prevent
++    /// resource handoff indefinitely if presentation remains unavailable.
++    #[cfg(target_vendor = "uwp")]
++    fn waiting_for_boot_frame(&mut self) -> bool {
++        let Some(started) = self.boot_frame_started else {
++            return false;
++        };
++        if self.shown {
++            self.boot_frame_started = None;
++            return false;
++        }
++        if started.elapsed() >= Duration::from_secs(1) {
++            log::warn!(
++                "Horizon: boot presentation unavailable after one second; continuing to the title renderer"
++            );
++            self.boot_frame_started = None;
++            return false;
++        }
++        self.draw();
++        if self.shown {
++            self.boot_frame_started = None;
++            false
++        } else {
++            true
++        }
++    }
+     pub(super) fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+         // The loop may run once more after exit(): keep the first error, the
+         // one that ended loading.
+@@ -263,12 +357,22 @@ impl Loading {
+             event_loop.exit();
+             return;
+         }
++        #[cfg(target_vendor = "uwp")]
++        if self.waiting_for_boot_frame() {
++            event_loop.set_control_flow(ControlFlow::Poll);
++            return;
++        }
+         if let Err(error) = self.poll_menu_resources() {
+             self.error = Some(error);
+             event_loop.exit();
              return;
          }
          self.poll_menu_realms(event_loop);
@@ -21217,25 +22010,49 @@ index 8489455ddbba7025346278bbb2c72a953c013a28..a9802e74dfce5e07796907c56627e1e7
          if let Some(w) = &self.window {
              if self.options.as_ref().is_some_and(|o| o.offscreen) {
                  self.draw();
-@@ -294,6 +335,17 @@ impl Loading {
+@@ -294,17 +398,37 @@ impl Loading {
              self.started.elapsed().as_secs_f32(),
              self.settings.file.double("panoramaScrollSpeed") as f32,
          );
++        let mut rendered = false;
 +        #[cfg(all(target_vendor = "uwp", feature = "native-d3d11"))]
 +        if let Some(renderer) = &mut self.native_renderer {
 +            match renderer.present(&frame) {
-+                Ok(true) if self.gui.is_some() && self.menu.pending.is_none() => {
-+                    self.title_drawn = true;
-+                    self.menu.perf.title_shown()
++                Ok(presented) => {
++                    rendered |= presented;
++                    if presented && self.gui.is_some() && self.menu.pending.is_none() {
++                        self.title_drawn = true;
++                        self.menu.perf.title_shown();
++                    }
 +                }
-+                Ok(_) => {}
 +                Err(e) => log::warn!("Horizon: loading screen frame failed: {e}"),
 +            }
 +        }
          if let Some(renderer) = &mut self.renderer {
              match renderer.render(&frame) {
-                 Ok(true) if self.gui.is_some() && self.menu.pending.is_none() => {
-@@ -327,9 +379,7 @@ impl Loading {
+-                Ok(true) if self.gui.is_some() && self.menu.pending.is_none() => {
+-                    self.title_drawn = true;
++                Ok(presented) => {
++                    rendered |= presented;
++                    if presented && self.gui.is_some() && self.menu.pending.is_none() {
++                        self.title_drawn = true;
++                    }
+                 }
+-                Ok(_) => {}
+                 Err(e) => log::warn!("Horizon: loading screen frame failed: {e}"),
+             }
+         }
+-        if !self.shown {
++        if rendered && !self.shown {
+             self.shown = true;
++            // The boot/title screen is already Horizon content. The XAML
++            // loading mask must not cover it while world resources load.
++            #[cfg(target_vendor = "uwp")]
++            horizon_native_window::game_menu_shown();
+             startup::mark("loading_screen.shown");
+             log::info!(
+                 "Horizon: loading screen shown after {} ms",
+@@ -327,11 +451,10 @@ impl Loading {
          let mut previous = self.renderer.take();
          if let Some(renderer) = &mut previous {
              renderer.release_surface();
@@ -21245,7 +22062,24 @@ index 8489455ddbba7025346278bbb2c72a953c013a28..a9802e74dfce5e07796907c56627e1e7
 +            renderer.retire_startup_atlas();
          }
          let renderer_at = Instant::now();
++        startup::mark("renderer.world.begin");
          let renderer = startup::time("renderer.world", || {
+             build_renderer(
+                 window.clone(),
+@@ -354,7 +477,12 @@ impl Loading {
+                     self.settings.file.int("maxAnisotropyBit"),
+                 ),
+             )
+-        })?;
++        });
++        if renderer.is_err() {
++            startup::mark("renderer.world.error");
++        }
++        startup::mark("renderer.world.end");
++        let renderer = renderer?;
+         log::info!(
+             "Horizon: world renderer ready after {} ms",
+             self.started.elapsed().as_millis()
 diff --git a/crates/horizon-client/src/game/runtime/loading_window.rs b/crates/horizon-client/src/game/runtime/loading_window.rs
 index d7a126d97a59fed1d39e33d4789595b0ad3b793a..7a1760cd39900dd028d4665ec74f3a8d23d19a1d 100644
 --- a/crates/horizon-client/src/game/runtime/loading_window.rs
@@ -21303,7 +22137,7 @@ index 21bf36ad7a1e8507c886c97f06aac8eda45d3b65..c6c4f808c5162a34b0eb249228b92f81
                  window.request_redraw();
              }
 diff --git a/crates/horizon-client/src/game/runtime/resource_loader.rs b/crates/horizon-client/src/game/runtime/resource_loader.rs
-index 89510ab1fe70e93734359058f6d1d485f9d2eba3..f097b8b0818c16abb3f5e637cf099596c7dff963 100644
+index 89510ab..41d3e5d 100644
 --- a/crates/horizon-client/src/game/runtime/resource_loader.rs
 +++ b/crates/horizon-client/src/game/runtime/resource_loader.rs
 @@ -273,6 +273,18 @@ pub(super) fn run_loading(
@@ -21325,6 +22159,15 @@ index 89510ab1fe70e93734359058f6d1d485f9d2eba3..f097b8b0818c16abb3f5e637cf099596
          boot: horizon_client::hud::HudAtlas::boot(),
          gui: None,
          settings,
+@@ -289,6 +301,8 @@ pub(super) fn run_loading(
+         delivered: false,
+         handle: Some(loader),
+         shown: false,
++        #[cfg(target_vendor = "uwp")]
++        boot_frame_started: None,
+         ui_at: None,
+         title_drawn: false,
+         menu,
 diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
 index 3ce0640b7748b783cc5d868dd31fd19f547669a2..63ebf6f6fdaba18a79745c2dc4c81fa263bf39eb 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
@@ -129223,7 +130066,7 @@ new file mode 100644
 index 00000000000..94e32bacf4d
 --- /dev/null
 +++ b/uwp/pregame/host/XamlShell.cpp
-@@ -0,0 +1,4163 @@
+@@ -0,0 +1,4174 @@
 +// Native UWP XAML shell. Windows Mobile reuses the primary CoreWindow for the game.
 +#using <Microsoft.UI.Xaml.winmd>
 +#include <windows.h>
@@ -129458,6 +130301,9 @@ index 00000000000..94e32bacf4d
 +FrameworkElement^ launcher_content;
 +Grid^ game_loading_overlay;
 +ProgressRing^ game_loading_spinner;
++// UI-thread state belongs to a Play session, not a swap-chain size/orientation.
++bool game_view_active = false;
++bool game_frame_visible = false;
 +ColumnDefinition^ title_bar_left_padding;
 +ColumnDefinition^ title_bar_right_padding;
 +ContentControl^ content;
@@ -133281,6 +134127,9 @@ index 00000000000..94e32bacf4d
 +
 +#endif
 +static void __cdecl game_menu_shown_on_ui(void*) {
++    if (!game_view_active) return;
++    game_frame_visible = true;
++    horizon_uwp_trace_shell_event("first Horizon frame revealed; loading overlay dismissed");
 +    if (game_loading_spinner) game_loading_spinner->IsActive = false;
 +    if (game_loading_overlay) game_loading_overlay->Visibility = Visibility::Collapsed;
 +}
@@ -133321,6 +134170,8 @@ index 00000000000..94e32bacf4d
 +            return E_UNEXPECTED;
 +        }
 +        if (show > 0) {
++            if (!game_view_active) game_frame_visible = false;
++            game_view_active = true;
 +            horizon_uwp_set_game_surface_active(1);
 +            // All four renderers present through the same XAML composition
 +            // panel, keeping the game viewport below the desktop title bar.
@@ -133330,9 +134181,12 @@ index 00000000000..94e32bacf4d
 +            update_game_surface_metrics();
 +            if (launcher_content) launcher_content->Visibility = Visibility::Collapsed;
 +            page->Visibility = Visibility::Visible;
-+            if (game_loading_overlay) game_loading_overlay->Visibility = Visibility::Visible;
-+            if (game_loading_spinner) game_loading_spinner->IsActive = true;
++            if (game_loading_overlay) game_loading_overlay->Visibility =
++                game_frame_visible ? Visibility::Collapsed : Visibility::Visible;
++            if (game_loading_spinner) game_loading_spinner->IsActive = !game_frame_visible;
 +        } else {
++            game_view_active = false;
++            game_frame_visible = false;
 +            if (renderer < kRendererCount) {
 +                const HRESULT detach = detach_game_swapchain();
 +                if (FAILED(detach)) {
@@ -134032,3 +134886,969 @@ diff --git a/crates/horizon-assets/src/zip.rs b/crates/horizon-assets/src/zip.rs
          assert_eq!(zip.read("a/b.txt").unwrap(), b"hello hello hello hello");
          assert!(zip.read("missing").is_err());
      }
+diff --git a/crates/horizon-client-render/src/gfx/reuse.rs b/crates/horizon-client-render/src/gfx/reuse.rs
+--- a/crates/horizon-client-render/src/gfx/reuse.rs
++++ b/crates/horizon-client-render/src/gfx/reuse.rs
+@@ -119,37 +119,93 @@
+         &self,
+         descriptor: wgpu::ShaderModuleDescriptor<'_>,
+     ) -> wgpu::ShaderModule {
+-        let key = format!("{descriptor:?}");
+-        self.reuse.shaders.get(key, self.generation, || {
++        let label = descriptor.label.unwrap_or("unlabelled");
++        let _request = crate::spans::startup::operation("gpu.shader.request", label);
++        let key = format!("{descriptor:?}");
++        let mut miss = false;
++        let object = self.reuse.shaders.get(key, self.generation, || {
++            miss = true;
++            let _create = crate::spans::startup::operation("gpu.shader.create", label);
+             self.device.create_shader_module(descriptor)
+-        })
++        });
++        drop(crate::spans::startup::operation(
++            if miss {
++                "gpu.cache.miss"
++            } else {
++                "gpu.cache.hit"
++            },
++            label,
++        ));
++        object
+     }
+     pub fn create_bind_group_layout(
+         &self,
+         descriptor: &wgpu::BindGroupLayoutDescriptor<'_>,
+     ) -> wgpu::BindGroupLayout {
+-        let key = format!("{descriptor:?}");
+-        self.reuse.bind_group_layouts.get(key, self.generation, || {
++        let label = descriptor.label.unwrap_or("unlabelled");
++        let _request = crate::spans::startup::operation("gpu.bind_group_layout.request", label);
++        let key = format!("{descriptor:?}");
++        let mut miss = false;
++        let object = self.reuse.bind_group_layouts.get(key, self.generation, || {
++            miss = true;
++            let _create = crate::spans::startup::operation("gpu.bind_group_layout.create", label);
+             self.device.create_bind_group_layout(descriptor)
+-        })
++        });
++        drop(crate::spans::startup::operation(
++            if miss {
++                "gpu.cache.miss"
++            } else {
++                "gpu.cache.hit"
++            },
++            label,
++        ));
++        object
+     }
+     pub fn create_pipeline_layout(
+         &self,
+         descriptor: &wgpu::PipelineLayoutDescriptor<'_>,
+     ) -> wgpu::PipelineLayout {
+-        let key = format!("{descriptor:?}");
+-        self.reuse.pipeline_layouts.get(key, self.generation, || {
++        let label = descriptor.label.unwrap_or("unlabelled");
++        let _request = crate::spans::startup::operation("gpu.pipeline_layout.request", label);
++        let key = format!("{descriptor:?}");
++        let mut miss = false;
++        let object = self.reuse.pipeline_layouts.get(key, self.generation, || {
++            miss = true;
++            let _create = crate::spans::startup::operation("gpu.pipeline_layout.create", label);
+             self.device.create_pipeline_layout(descriptor)
+-        })
++        });
++        drop(crate::spans::startup::operation(
++            if miss {
++                "gpu.cache.miss"
++            } else {
++                "gpu.cache.hit"
++            },
++            label,
++        ));
++        object
+     }
+     pub fn create_render_pipeline(
+         &self,
+         descriptor: &wgpu::RenderPipelineDescriptor<'_>,
+     ) -> wgpu::RenderPipeline {
+-        let key = format!("{descriptor:?}");
+-        self.reuse.render.get(key, self.generation, || {
++        let label = descriptor.label.unwrap_or("unlabelled");
++        let _request = crate::spans::startup::operation("gpu.pipeline.request", label);
++        let key = format!("{descriptor:?}");
++        let mut miss = false;
++        let object = self.reuse.render.get(key, self.generation, || {
++            miss = true;
++            let _create = crate::spans::startup::operation("gpu.pipeline.create", label);
+             self.device.create_render_pipeline(descriptor)
+-        })
++        });
++        drop(crate::spans::startup::operation(
++            if miss {
++                "gpu.cache.miss"
++            } else {
++                "gpu.cache.hit"
++            },
++            label,
++        ));
++        object
+     }
+ }
+ 
+diff --git a/crates/horizon-client-render/src/spans.rs b/crates/horizon-client-render/src/spans.rs
+--- a/crates/horizon-client-render/src/spans.rs
++++ b/crates/horizon-client-render/src/spans.rs
+@@ -536,11 +536,61 @@
+         let _ = writeln!(file, r#"{{"pid":1,"tid":{tid},{event}}}"#);
+     }
+ 
++    /// A labelled CPU wall-clock operation. API calls may include driver or
++    /// GPU waits; cpu_us separates thread execution from descheduling or waits,
++    /// but cannot identify GPU execution time. Begin events
++    /// are written immediately so live diagnostics can identify a blocked call.
++    pub struct Operation {
++        name: &'static str,
++        label: String,
++        started: Instant,
++        cpu: Option<std::time::Duration>,
++    }
++    impl Drop for Operation {
++        fn drop(&mut self) {
++            let end = Instant::now();
++            let cpu_us = self
++                .cpu
++                .and_then(|start| super::thread_cpu()?.checked_sub(start))
++                .map(|elapsed| elapsed.as_micros());
++            let cpu_us = cpu_us.map_or_else(|| "null".into(), |value| value.to_string());
++            write(format_args!(
++                r#""ph":"X","name":"{}","ts":{},"dur":{},"args":{{"label":{},"cpu_us":{}}}"#,
++                self.name,
++                micros(self.started),
++                end.saturating_duration_since(self.started).as_micros(),
++                self.label,
++                cpu_us
++            ));
++        }
++    }
++
++    /// Disabled tracing does not allocate or format descriptor labels.
++    #[inline]
++    pub fn operation(name: &'static str, label: &str) -> Option<Operation> {
++        if !on() {
++            return None;
++        }
++        let label = serde_json::to_string(label).unwrap_or_else(|_| "\"unknown\"".into());
++        let started = Instant::now();
++        write(format_args!(
++            r#""ph":"i","s":"t","name":"{name}.begin","ts":{},"args":{{"label":{label}}}"#,
++            micros(started)
++        ));
++        Some(Operation {
++            name,
++            label,
++            started,
++            cpu: super::thread_cpu(),
++        })
++    }
++
+     /// A step running until it is dropped.
+     #[must_use = "the step ends when this is dropped"]
+     pub struct Step {
+         name: &'static str,
+         started: Instant,
++        cpu: Option<std::time::Duration>,
+         traced: bool,
+         /// A heap-census build's tag for the step's allocations.
+         _heap: Option<horizon_threads::heap_census::Tag>,
+@@ -551,11 +601,17 @@
+                 return;
+             }
+             let end = Instant::now();
++            let cpu_us = self
++                .cpu
++                .and_then(|start| super::thread_cpu()?.checked_sub(start))
++                .map(|elapsed| elapsed.as_micros());
++            let cpu_us = cpu_us.map_or_else(|| "null".into(), |value| value.to_string());
+             write(format_args!(
+-                r#""ph":"X","name":"{}","ts":{},"dur":{}"#,
++                r#""ph":"X","name":"{}","ts":{},"dur":{},"args":{{"cpu_us":{}}}"#,
+                 self.name,
+                 micros(self.started),
+-                end.saturating_duration_since(self.started).as_micros()
++                end.saturating_duration_since(self.started).as_micros(),
++                cpu_us
+             ));
+         }
+     }
+@@ -567,6 +623,7 @@
+         (traced || horizon_threads::HEAP_CENSUS).then(|| Step {
+             name,
+             started: Instant::now(),
++            cpu: traced.then(super::thread_cpu).flatten(),
+             traced,
+             _heap: horizon_threads::heap_tag(name),
+         })
+diff --git a/crates/horizon-client/src/control.rs b/crates/horizon-client/src/control.rs
+--- a/crates/horizon-client/src/control.rs
++++ b/crates/horizon-client/src/control.rs
+@@ -138,6 +138,31 @@
+ pub struct Request {
+     pub line: String,
+     pub reply: mpsc::Sender<String>,
++}
++
++/// Installed only by the embedded UWP host; callbacks never retain Game.
++#[cfg(target_vendor = "uwp")]
++type HostedMcpPoll = fn(no_ai: bool, ready: bool) -> (Option<Request>, bool);
++#[cfg(target_vendor = "uwp")]
++static HOSTED_MCP: std::sync::OnceLock<(HostedMcpPoll, fn() -> bool)> = std::sync::OnceLock::new();
++
++/// Register once before starting the game. Polling must be nonblocking and
++/// revalidate authorization/cancellation at dequeue. `true` cancels active work.
++#[cfg(target_vendor = "uwp")]
++pub fn install_hosted_mcp(poll: HostedMcpPoll, no_ai: fn() -> bool) {
++    let _ = HOSTED_MCP.set((poll, no_ai));
++}
++
++#[cfg(target_vendor = "uwp")]
++pub fn poll_hosted_mcp(no_ai: bool, ready: bool) -> (Option<Request>, bool) {
++    HOSTED_MCP
++        .get()
++        .map_or((None, false), |(poll, _)| poll(no_ai, ready))
++}
++
++#[cfg(target_vendor = "uwp")]
++pub fn hosted_mcp_no_ai() -> bool {
++    HOSTED_MCP.get().is_some_and(|(_, no_ai)| no_ai())
+ }
+ 
+ pub struct Server {
+@@ -951,3 +976,6 @@
+         })
+     }
+ }
++
++// Versioned private wire payload; public game_type remains unregistered.
++pub mod structured_type;
+diff --git a/crates/horizon-client/src/game/runtime/agent/mod.rs b/crates/horizon-client/src/game/runtime/agent/mod.rs
+--- a/crates/horizon-client/src/game/runtime/agent/mod.rs
++++ b/crates/horizon-client/src/game/runtime/agent/mod.rs
+@@ -591,15 +591,15 @@
+     }
+ 
+     /// Splitscreen's profile page, a joining player's (`split_profiles`).
+-    fn split_profiles_open(&self) -> bool {
++    pub(super) fn split_profiles_open(&self) -> bool {
+         self.screen == Screen::Options
+             && self.ui.options.page() == horizon_client::options_ui::Page::SplitProfiles
+     }
+-    fn split_setup_open(&self) -> bool {
++    pub(super) fn split_setup_open(&self) -> bool {
+         self.screen == Screen::Options
+             && self.ui.options.page() == horizon_client::options_ui::Page::SplitSetup
+     }
+-    fn title_value(&self) -> Value {
++    pub(super) fn title_value(&self) -> Value {
+         use horizon_client::title::Mode;
+         if self.split_profiles_open() {
+             return self.ui.options.split_profiles.state();
+@@ -1023,6 +1023,34 @@
+         }
+         self.release_agent_keys();
+     }
++    /// Shared agent state belongs to this game thread. An executed save is
++    /// allowed to finish; queued UI/actions, held input and observations cancel.
++    #[cfg(target_vendor = "uwp")]
++    pub(super) fn revoke_hosted_agent_work(&mut self) {
++        const WHY: &str = "remote control authorization revoked";
++        self.agent_cancel(WHY);
++        self.agent = Agent::default();
++        self.ui_wait.cancel(WHY);
++        self.flight = None;
++        if let Some((_, reply, _)) = self.pending_bench.take() {
++            let _ = reply.send(json!({ "error": WHY, "cancelled": true }).to_string());
++        }
++        if let Some(reply) = self.pending_screenshot.take() {
++            let _ = reply.send(json!({ "error": WHY, "cancelled": true }).to_string());
++            if let Some(renderer) = self.renderer.as_mut() {
++                renderer.screenshot = None;
++            }
++        }
++        for key in self.keys.release_source(Source::Agent) {
++            self.physical_keys.remove(&key);
++        }
++        self.release_agent_keys();
++        let _ = self.pad_command(&["pad", "release"]);
++        if let Some(server) = &self.integrated {
++            server.post(|game| game.agent.hold_server = false);
++        }
++    }
++
+     fn release_agent_keys(&mut self) {
+         for k in MOVE_KEYS {
+             self.keys.release(&k, Source::Agent);
+diff --git a/crates/horizon-client/src/game/runtime/agent_settings.rs b/crates/horizon-client/src/game/runtime/agent_settings.rs
+--- a/crates/horizon-client/src/game/runtime/agent_settings.rs
++++ b/crates/horizon-client/src/game/runtime/agent_settings.rs
+@@ -8,6 +8,14 @@
+ use std::path::PathBuf;
+ 
+ impl Game<'_> {
++    fn agent_control_forbidden(&self) -> bool {
++        #[cfg(target_vendor = "uwp")]
++        if control::hosted_mcp_no_ai() {
++            return true;
++        }
++        self.settings.extras.no_ai
++    }
++
+     /// The endpoint: the one the command line gave, else the default horizon-ctl looks for.
+     fn agent_socket_path(&self) -> PathBuf {
+         self.options
+@@ -22,7 +30,7 @@
+         if self.options.benchmark.is_some() && self.options.control.is_none() {
+             return Ok(());
+         }
+-        if self.settings.extras.no_ai {
++        if self.agent_control_forbidden() {
+             if self.options.control.is_some() {
+                 log::warn!(
+                     "Horizon: control socket not opened: {}",
+@@ -66,7 +74,7 @@
+             .control
+             .as_ref()
+             .is_some_and(|c| !c.path().as_os_str().is_empty());
+-        if self.settings.extras.no_ai || (changed && !wanted) {
++        if self.agent_control_forbidden() || (changed && !wanted) {
+             if open {
+                 log::info!("Horizon: control socket closed");
+                 self.control = None;
+diff --git a/crates/horizon-client/src/game/runtime/ui_control.rs b/crates/horizon-client/src/game/runtime/ui_control.rs
+--- a/crates/horizon-client/src/game/runtime/ui_control.rs
++++ b/crates/horizon-client/src/game/runtime/ui_control.rs
+@@ -33,6 +33,16 @@
+ }
+ 
+ impl UiWait {
++    #[cfg(target_vendor = "uwp")]
++    pub(super) fn cancel(&mut self, why: &str) {
++        self.after = None;
++        for request in self.waiting.drain(..) {
++            let _ = request
++                .reply
++                .send(json!({ "error": why, "cancelled": true }).to_string());
++        }
++    }
++
+     fn stale(&self) -> bool {
+         widgets::generation() == 0
+             || self.after.is_some_and(|(generation, at)| {
+--- a/crates/horizon-client-render/src/spans.rs
++++ b/crates/horizon-client-render/src/spans.rs
+@@ -218,7 +218,26 @@
+         let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+         Some(Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
+     }
+-    #[cfg(not(unix))]
++    #[cfg(all(target_vendor = "uwp", any(target_arch = "x86", target_arch = "arm")))]
++    {
++        // GetThreadTimes is available to UWP and reports 100 ns units, but
++        // scheduling-accounting resolution may be much coarser.
++        #[repr(C)]
++        struct FileTime { low: u32, high: u32 }
++        unsafe extern "system" {
++            fn GetCurrentThread() -> isize;
++            fn GetThreadTimes(thread: isize, created: *mut FileTime, exited: *mut FileTime,
++                kernel: *mut FileTime, user: *mut FileTime) -> i32;
++        }
++        let (mut created, mut exited, mut kernel, mut user) = (
++            FileTime { low: 0, high: 0 }, FileTime { low: 0, high: 0 },
++            FileTime { low: 0, high: 0 }, FileTime { low: 0, high: 0 });
++        let ok = unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) };
++        if ok == 0 { return None; }
++        let ticks = |t: FileTime| (u64::from(t.high) << 32) | u64::from(t.low);
++        Some(Duration::from_nanos(ticks(kernel).saturating_add(ticks(user)).saturating_mul(100)))
++    }
++    #[cfg(all(not(unix), not(all(target_vendor = "uwp", any(target_arch = "x86", target_arch = "arm")))))]
+     horizon_threads::thread_cpu()
+ }
+ 
+diff --git a/crates/horizon-client-render/src/gfx/screenshot.rs b/crates/horizon-client-render/src/gfx/screenshot.rs
+index c930fe0..54f7c7c 100644
+--- a/crates/horizon-client-render/src/gfx/screenshot.rs
++++ b/crates/horizon-client-render/src/gfx/screenshot.rs
+@@ -103,6 +103,42 @@ impl PendingScreenshot {
+         Ok(image)
+     }
+ 
++    /// Encode a remote capture in memory without writing a screenshot file.
++    /// Base64 is streamed while PNG is encoded, so no second PNG-sized buffer
++    /// is retained. Abort before the bounded MCP response could overflow.
++    #[cfg(target_vendor = "uwp")]
++    pub fn mcp_png_json(&self) -> Result<String> {
++        use std::io::{self, Write};
++        const MAX_ENCODED: usize = 7 * 1024 * 1024;
++        struct Bounded(Vec<u8>);
++        impl Write for Bounded {
++            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
++                if bytes.len() > MAX_ENCODED.saturating_sub(self.0.len()) {
++                    return Err(io::Error::other("screenshot exceeds MCP response limit"));
++                }
++                self.0.extend_from_slice(bytes);
++                Ok(bytes.len())
++            }
++            fn flush(&mut self) -> io::Result<()> { Ok(()) }
++        }
++        let image = self.rgba()?;
++        let prefix = format!("{{\"ok\":true,\"width\":{},\"height\":{},\"png_base64\":\"", image.width, image.height);
++        let mut base64 = base64::write::EncoderWriter::new(
++            Bounded(prefix.into_bytes()), &base64::engine::general_purpose::STANDARD,
++        );
++        {
++            let mut encoder = png::Encoder::new(&mut base64, image.width, image.height);
++            encoder.set_color(png::ColorType::Rgba);
++            encoder.set_depth(png::BitDepth::Eight);
++            let mut writer = encoder.write_header()?;
++            writer.write_image_data(&image.rgba)?;
++            writer.finish()?;
++        }
++        let mut output = base64.finish()?;
++        output.write_all(b"\"}")?;
++        Ok(String::from_utf8(output.0).map_err(|_| "invalid base64 screenshot")?)
++    }
++
+     /// Save an agent capture or world icon to its requested destination.
+     pub fn save(&self) -> Result<[u32; 2]> {
+         self.save_with_details().map(|saved| saved.size)
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 507489c..c01c9bb 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -1691,6 +1691,8 @@ struct Game<'a> {
+     perf: horizon_client::telemetry::Session,
+     /// Control replies waiting for a rendered frame or a benchmark deadline.
+     pending_screenshot: Option<std::sync::mpsc::Sender<String>>,
++    #[cfg(target_vendor = "uwp")]
++    pending_mcp_screenshot: bool,
+     /// `screenshot-sequence` while it runs.
+     screenshot_sequence: Option<screenshot_sequence::Sequence>,
+     /// `render-capture DIR`: replied once the renderer wrote the scene.
+@@ -10334,11 +10336,41 @@ impl Game<'_> {
+                     self.clock.end_frame(self.pause);
+                     self.poll_screenshot_writes();
+                     let mut consumed = !self.ui.screenshot_messages.is_empty();
+-                    let finished = self
++                    let screenshot_result = self
+                         .renderer
+                         .as_mut()
+-                        .and_then(|r| r.screenshot_result.take())
+-                        .and_then(|result| match result {
++                        .and_then(|r| r.screenshot_result.take());
++                    #[cfg(target_vendor = "uwp")]
++                    let screenshot_result = match screenshot_result {
++                        // An empty path is reserved for an embedded capture and
++                        // is never sent to the screenshot file writer. If the
++                        // request was revoked while GPU readback was in flight,
++                        // discard its pixels instead of publishing them.
++                        Some(Ok(pending)) if pending.path.as_os_str().is_empty() => {
++                            if self.pending_mcp_screenshot {
++                                self.pending_mcp_screenshot = false;
++                                if let Some(reply) = self.pending_screenshot.take() {
++                                    let response = match pending.mcp_png_json() {
++                                        Ok(json) => json,
++                                        Err(error) => serde_json::json!({ "error": error.to_string() }).to_string(),
++                                    };
++                                    let _ = reply.send(response);
++                                }
++                            }
++                            consumed = true;
++                            None
++                        }
++                        Some(Err(error)) if self.pending_mcp_screenshot => {
++                            self.pending_mcp_screenshot = false;
++                            if let Some(reply) = self.pending_screenshot.take() {
++                                let _ = reply.send(serde_json::json!({ "error": error }).to_string());
++                            }
++                            consumed = true;
++                            None
++                        }
++                        other => other,
++                    };
++                    let finished = screenshot_result.and_then(|result| match result {
+                             Ok(pending) => self.save_screenshot(pending),
+                             Err(error) => {
+                                 let result = Err(error);
+@@ -10978,6 +11010,8 @@ impl<'a> Game<'a> {
+             alloc_mark: None,
+             perf: Default::default(),
+             pending_screenshot: None,
++            #[cfg(target_vendor = "uwp")]
++            pending_mcp_screenshot: false,
+             screenshot_sequence: None,
+             pending_render_capture: None,
+             pending_bench: None,
+diff --git a/crates/horizon-client/src/game/runtime/agent/mod.rs b/crates/horizon-client/src/game/runtime/agent/mod.rs
+index a59b079..b01df1e 100644
+--- a/crates/horizon-client/src/game/runtime/agent/mod.rs
++++ b/crates/horizon-client/src/game/runtime/agent/mod.rs
+@@ -1035,6 +1035,7 @@ impl Game<'_> {
+         if let Some((_, reply, _)) = self.pending_bench.take() {
+             let _ = reply.send(json!({ "error": WHY, "cancelled": true }).to_string());
+         }
++        self.pending_mcp_screenshot = false;
+         if let Some(reply) = self.pending_screenshot.take() {
+             let _ = reply.send(json!({ "error": WHY, "cancelled": true }).to_string());
+             if let Some(renderer) = self.renderer.as_mut() {
+diff --git a/crates/horizon-client-input/src/modifiers.rs b/crates/horizon-client-input/src/modifiers.rs
+index f5e1836..23b53ae 100644
+--- a/crates/horizon-client-input/src/modifiers.rs
++++ b/crates/horizon-client-input/src/modifiers.rs
+@@ -23,6 +23,30 @@ const MODIFIERS: [(ModifiersState, [KeyCode; 2]); 4] = [
+     ),
+ ];
+ 
++/// Preserve the OS's independent physical modifier word while overlaying
++/// only the keys still owned by the UWP embedded agent.
++#[cfg(any(target_vendor = "uwp", test))]
++pub fn with_agent_keys(mut real: ModifiersState, agent: &HashSet<KeyCode>) -> ModifiersState {
++    for (bit, pair) in MODIFIERS {
++        if pair.iter().any(|key| agent.contains(key)) { real.insert(bit); }
++    }
++    real
++}
++
++/// Removing the agent's hold must not clear a same-side real keyboard hold.
++#[cfg(any(target_vendor = "uwp", test))]
++pub fn release_agent_physical(physical: &mut HashSet<KeyCode>, real: &HashSet<KeyCode>, key: KeyCode) {
++    if real.contains(&key) { physical.insert(key); } else { physical.remove(&key); }
++}
++
++/// An OS modifier-up word heals stale real-key holds, without changing agent holds.
++#[cfg(any(target_vendor = "uwp", test))]
++pub fn reconcile_real_modifiers(state: ModifiersState, real: &mut HashSet<KeyCode>) {
++    for (bit, pair) in MODIFIERS {
++        if !state.contains(bit) { for key in pair { real.remove(&key); } }
++    }
++}
++
+ /// A synthesized key updates the same modifier word as window events.
+ /// Releasing one side must preserve the other side's hold.
+ pub fn set_key(
+@@ -108,6 +132,22 @@ pub fn reconcile(
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn agent_modifier_revocation_preserves_real_key_and_modifier() {
++        let mut agent = HashSet::from([KeyCode::ShiftLeft]);
++        assert!(with_agent_keys(ModifiersState::empty(), &agent).shift_key());
++        let mut physical = agent.clone();
++        let real = HashSet::from([KeyCode::ShiftLeft]);
++        agent.clear();
++        release_agent_physical(&mut physical, &real, KeyCode::ShiftLeft);
++        assert!(physical.contains(&KeyCode::ShiftLeft));
++        assert!(with_agent_keys(ModifiersState::SHIFT, &agent).shift_key());
++        release_agent_physical(&mut physical, &HashSet::new(), KeyCode::ShiftLeft);
++        assert!(physical.is_empty());
++        assert!(!with_agent_keys(ModifiersState::empty(), &agent).shift_key());
++        assert!(with_agent_keys(ModifiersState::SHIFT, &HashSet::from([KeyCode::ShiftRight])).shift_key());
++    }
++
+     #[test]
+     fn modifier_taps_release_both_bits() {
+         let mut modifiers = ModifiersState::empty();
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index c01c9bb..21b8586 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -1086,6 +1086,14 @@ struct Game<'a> {
+     keys: horizon_client::held::HeldKeys,
+     // Physical input is separate from remapped and toggled movement keys.
+     physical_keys: HashSet<KeyCode>,
++    #[cfg(target_vendor = "uwp")]
++    mcp_agent_raw_keys: HashSet<KeyCode>,
++    #[cfg(target_vendor = "uwp")]
++    mcp_real_raw_keys: HashSet<KeyCode>,
++    #[cfg(target_vendor = "uwp")]
++    mcp_agent_mouse_buttons: HashSet<MouseButton>,
++    #[cfg(target_vendor = "uwp")]
++    mcp_real_modifiers: winit::keyboard::ModifiersState,
+     /// Keys whose first press a mod cancelled (`key_mapping_pre`): their repeats are never held.
+     rejected_keys: HashSet<KeyCode>,
+     physical_buttons: HashSet<MouseButton>,
+@@ -9755,6 +9763,11 @@ impl Game<'_> {
+                                 self.physical_buttons.remove(&button);
+                                 return Ok(());
+                             }
++                            #[cfg(target_vendor = "uwp")]
++                            if pressed || !self.mcp_agent_mouse_buttons.contains(&button) {
++                                self.extras_mouse(button, pressed);
++                            }
++                            #[cfg(not(target_vendor = "uwp"))]
+                             self.extras_mouse(button, pressed);
+                             if pressed
+                                 && self.settings.keys.get("key.smoothCamera")
+@@ -10670,6 +10683,14 @@ impl<'a> Game<'a> {
+             },
+             keys: Default::default(),
+             physical_keys: HashSet::new(),
++            #[cfg(target_vendor = "uwp")]
++            mcp_agent_raw_keys: HashSet::new(),
++            #[cfg(target_vendor = "uwp")]
++            mcp_real_raw_keys: HashSet::new(),
++            #[cfg(target_vendor = "uwp")]
++            mcp_agent_mouse_buttons: HashSet::new(),
++            #[cfg(target_vendor = "uwp")]
++            mcp_real_modifiers: winit::keyboard::ModifiersState::empty(),
+             rejected_keys: HashSet::new(),
+             physical_buttons: HashSet::new(),
+             drag_button: None,
+diff --git a/crates/horizon-client/src/game/interface/inventory_input.rs b/crates/horizon-client/src/game/interface/inventory_input.rs
+index 9e7f44c..f0195e5 100644
+--- a/crates/horizon-client/src/game/interface/inventory_input.rs
++++ b/crates/horizon-client/src/game/interface/inventory_input.rs
+@@ -343,6 +343,11 @@ impl Game<'_> {
+             down,
+         );
+     }
++    #[cfg(target_vendor = "uwp")]
++    pub(super) fn mcp_combined_modifiers(&self) -> winit::keyboard::ModifiersState {
++        let real = horizon_client_input::modifiers::with_agent_keys(self.mcp_real_modifiers, &self.mcp_real_raw_keys);
++        horizon_client_input::modifiers::with_agent_keys(real, &self.mcp_agent_raw_keys)
++    }
+     /// `hasClickedOutside` of the open screen at the cursor.
+     pub(super) fn clicked_outside(&self, batch: &HudBatch) -> bool {
+         use horizon_client::container_screen::{Book, clicked_outside};
+diff --git a/crates/horizon-client/src/game/interface/play_input.rs b/crates/horizon-client/src/game/interface/play_input.rs
+index e86a064..2560344 100644
+--- a/crates/horizon-client/src/game/interface/play_input.rs
++++ b/crates/horizon-client/src/game/interface/play_input.rs
+@@ -59,6 +59,12 @@ impl Game<'_> {
+         }
+     }
+     pub(super) fn update_modifiers(&mut self, state: winit::keyboard::ModifiersState) {
++        #[cfg(target_vendor = "uwp")]
++        let state = {
++            self.mcp_real_modifiers = state;
++            horizon_client_input::modifiers::reconcile_real_modifiers(state, &mut self.mcp_real_raw_keys);
++            self.mcp_combined_modifiers()
++        };
+         self.modifiers = state;
+         if let Some(title) = &mut self.title {
+             title.set_alt_down(state.alt_key());
+@@ -366,11 +372,23 @@ impl Game<'_> {
+         pressed: bool,
+         source: Source,
+     ) -> Result<()> {
++        #[cfg(target_vendor = "uwp")]
++        if !pressed {
++            if source == Source::Agent && self.mcp_real_mouse_hold(button) { return Ok(()); }
++            if self.mcp_agent_mouse_buttons.contains(&button) ||
++                self.mcp_agent_raw_keys.iter().any(|key| self.settings.keys.translate_all(*key).contains(&Err(button))) { return Ok(()); }
++        }
+         if !pressed && self.mouse_mapping_held_elsewhere(button, source) {
+             return Ok(());
+         }
+         self.play_mouse(button, pressed)
+     }
++    #[cfg(target_vendor = "uwp")]
++    pub(super) fn mcp_real_mouse_hold(&self, button: MouseButton) -> bool {
++        self.physical_buttons.iter()
++            .any(|physical| self.settings.keys.translate_mouse_all(*physical).contains(&Err(button))) || self.mcp_real_raw_keys.iter()
++            .any(|key| self.settings.keys.translate_all(*key).contains(&Err(button)))
++    }
+     /// Whether a device other than `source` holds what `button` stands for. Asks each device's own
+     /// live state rather than keeping a count: a screen takes a mouse release without telling the
+     /// mappings, and a count would then hold the attack for good. A script keeps no such state, so
+diff --git a/crates/horizon-client/src/game/modding/native_key_mappings.rs b/crates/horizon-client/src/game/modding/native_key_mappings.rs
+index e0bf5fc..99bd8e2 100644
+--- a/crates/horizon-client/src/game/modding/native_key_mappings.rs
++++ b/crates/horizon-client/src/game/modding/native_key_mappings.rs
+@@ -63,6 +63,13 @@ impl Game<'_> {
+     /// The control socket's `key KEY down|up|tap|repeat`, through `key_input` as a window key
+     /// goes: a tap is a press, then a release. A script types on a QWERTY layout.
+     pub(super) fn socket_key_input(&mut self, key: KeyCode, action: &str) {
++        self.socket_key_input_inner(key, action, false);
++    }
++    #[cfg(target_vendor = "uwp")]
++    pub(super) fn socket_key_input_preserving_mapping(&mut self, key: KeyCode, action: &str) {
++        self.socket_key_input_inner(key, action, true);
++    }
++    fn socket_key_input_inner(&mut self, key: KeyCode, action: &str, preserve_release: bool) {
+         let name = horizon_client::keybinds::key_name(key);
+         let layout_key = match key {
+             KeyCode::Backquote
+@@ -89,7 +96,11 @@ impl Game<'_> {
+         };
+         for action in actions {
+             let modifiers = glfw_modifiers(self.modifiers);
+-            self.key_input(name, layout_key, raw_code, *action, modifiers);
++            if preserve_release && matches!(action, mod_api::KeyAction::Release) {
++                self.native_input_key(name.unwrap_or("key.keyboard.unknown"), layout_key, raw_code, *action, modifiers);
++            } else {
++                self.key_input(name, layout_key, raw_code, *action, modifiers);
++            }
+         }
+     }
+     /// The same as a key's for a mouse button (`MouseHandler.onButton`).
+diff --git a/crates/horizon-client/src/game/runtime/agent/mod.rs b/crates/horizon-client/src/game/runtime/agent/mod.rs
+index b01df1e..366ec9c 100644
+--- a/crates/horizon-client/src/game/runtime/agent/mod.rs
++++ b/crates/horizon-client/src/game/runtime/agent/mod.rs
+@@ -1043,9 +1043,43 @@ impl Game<'_> {
+             }
+         }
+         for key in self.keys.release_source(Source::Agent) {
+-            self.physical_keys.remove(&key);
++            if !self.mcp_real_raw_keys.contains(&key) { self.physical_keys.remove(&key); }
++        }
++        let raw_keys = std::mem::take(&mut self.mcp_agent_raw_keys);
++        for (slot, name, mapped, option) in [
++            (0, "key.sneak", KeyCode::ShiftLeft, self.settings.toggle_crouch),
++            (1, "key.sprint", KeyCode::ControlLeft, self.settings.toggle_sprint),
++        ] {
++            let applies = |key: &KeyCode| self.settings.keys.translate_all(*key).contains(&Ok(mapped));
++            if raw_keys.iter().any(applies) && !self.mcp_real_raw_keys.iter().any(applies) && !self.input_holds(name) {
++                self.toggles.key(slot, horizon_client::keymapping::KeyAction::Release, false, option);
++                self.sync_toggle(slot);
++            }
++        }
++        for key in raw_keys {
++            for mapped in self.settings.keys.translate_all(key) {
++                if let Err(button) = mapped {
++                    let _ = self.mouse_mapping(button, false, Source::Agent);
++                }
++            }
++            if !self.mcp_real_raw_keys.contains(&key) {
++                self.socket_key_input(key, "up");
++                self.debug_key(key, horizon_client::debug_keys::KeyAction::Release);
++            } else {
++                self.socket_key_input_preserving_mapping(key, "up");
++            }
++            horizon_client_input::modifiers::release_agent_physical(&mut self.physical_keys, &self.mcp_real_raw_keys, key);
+         }
++        self.modifiers = self.mcp_combined_modifiers();
+         self.release_agent_keys();
++        let buttons = std::mem::take(&mut self.mcp_agent_mouse_buttons);
++        for button in buttons {
++            if !self.physical_buttons.contains(&button) { self.mod_mappings_button(button, false); }
++            if !self.mcp_real_mouse_hold(button) {
++                self.extras_mouse(button, false);
++                let _ = self.mouse_mapping(button, false, Source::Agent);
++            }
++        }
+         let _ = self.pad_command(&["pad", "release"]);
+         if let Some(server) = &self.integrated {
+             server.post(|game| game.agent.hold_server = false);
+diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
+index 63ebf6f..0c3accd 100644
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -210,15 +210,26 @@ impl Game<'_> {
+         // Who caused it, before the event is handled: the trace wants the
+         // window's own keys, never the ones the socket made up.
+         self.trace_window_event(origin, &event);
+-        if let WindowEvent::KeyboardInput { event, .. } = &event
++        #[cfg(target_vendor = "uwp")]
++        if origin == input_trace::InputOrigin::User && matches!(&event, WindowEvent::Focused(false)) {
++            self.mcp_real_raw_keys.clear();
++        }
++        if let WindowEvent::KeyboardInput { event, is_synthetic: _is_synthetic, .. } = &event
+             && let PhysicalKey::Code(key) = event.physical_key
+         {
++            #[cfg(target_vendor = "uwp")]
++            if origin == input_trace::InputOrigin::User && !*_is_synthetic {
++                if event.state == ElementState::Pressed { self.mcp_real_raw_keys.insert(key); }
++                else { self.mcp_real_raw_keys.remove(&key); }
++            }
+             if event.state == ElementState::Pressed {
+                 self.physical_keys.insert(key);
+                 horizon_client::keybinds::learn_layout(event);
+             } else {
+                 self.physical_keys.remove(&key);
+             }
++            #[cfg(target_vendor = "uwp")]
++            if self.mcp_agent_raw_keys.contains(&key) { self.physical_keys.insert(key); }
+         }
+         if matches!(
+             &event,
+@@ -259,6 +270,11 @@ impl Game<'_> {
+         if mouse.is_some()
+             && let WindowEvent::MouseInput { state, button, .. } = &event
+         {
++            #[cfg(target_vendor = "uwp")]
++            if *state != ElementState::Released || !self.mcp_agent_mouse_buttons.contains(button) {
++                self.mod_mappings_button(*button, *state == ElementState::Pressed);
++            }
++            #[cfg(not(target_vendor = "uwp"))]
+             self.mod_mappings_button(*button, *state == ElementState::Pressed);
+         }
+         let resized = matches!(event, WindowEvent::Resized(_));
+@@ -496,8 +512,18 @@ impl ApplicationHandler for Game<'_> {
+                 (_, false) => mod_api::KeyAction::Press,
+                 (_, true) => mod_api::KeyAction::Repeat,
+             };
++            #[cfg(target_vendor = "uwp")]
++            let agent_still_holds = event.state == ElementState::Released &&
++                matches!(event.physical_key, PhysicalKey::Code(code) if self.mcp_agent_raw_keys.contains(&code));
+             // Still the key's handling: a mod's key hook may reach the clipboard.
+             self.with_user_input(true, |game| {
++                #[cfg(target_vendor = "uwp")]
++                if agent_still_holds {
++                    // The real release is still delivered to mods, but the
++                    // shared mapping stays down for the agent's independent hold.
++                    game.native_input_key(name.unwrap_or("key.keyboard.unknown"), layout_key, raw_code, action, modifiers);
++                    return;
++                }
+                 game.key_input(name, layout_key, raw_code, action, modifiers);
+             });
+         }
+diff --git a/crates/horizon-client-render/src/spans.rs b/crates/horizon-client-render/src/spans.rs
+--- a/crates/horizon-client-render/src/spans.rs
++++ b/crates/horizon-client-render/src/spans.rs
+@@ -218,26 +218,7 @@
+         let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+         Some(Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
+     }
+-    #[cfg(all(target_vendor = "uwp", any(target_arch = "x86", target_arch = "arm")))]
+-    {
+-        // GetThreadTimes is available to UWP and reports 100 ns units, but
+-        // scheduling-accounting resolution may be much coarser.
+-        #[repr(C)]
+-        struct FileTime { low: u32, high: u32 }
+-        unsafe extern "system" {
+-            fn GetCurrentThread() -> isize;
+-            fn GetThreadTimes(thread: isize, created: *mut FileTime, exited: *mut FileTime,
+-                kernel: *mut FileTime, user: *mut FileTime) -> i32;
+-        }
+-        let (mut created, mut exited, mut kernel, mut user) = (
+-            FileTime { low: 0, high: 0 }, FileTime { low: 0, high: 0 },
+-            FileTime { low: 0, high: 0 }, FileTime { low: 0, high: 0 });
+-        let ok = unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) };
+-        if ok == 0 { return None; }
+-        let ticks = |t: FileTime| (u64::from(t.high) << 32) | u64::from(t.low);
+-        Some(Duration::from_nanos(ticks(kernel).saturating_add(ticks(user)).saturating_mul(100)))
+-    }
+-    #[cfg(all(not(unix), not(all(target_vendor = "uwp", any(target_arch = "x86", target_arch = "arm")))))]
++    #[cfg(not(unix))]
+     horizon_threads::thread_cpu()
+ }
+ 
+diff --git a/crates/horizon-threads/src/lib.rs b/crates/horizon-threads/src/lib.rs
+--- a/crates/horizon-threads/src/lib.rs
++++ b/crates/horizon-threads/src/lib.rs
+@@ -345,7 +345,27 @@
+     Some(Duration::from_nanos((cycles as f64 / rate) as u64))
+ }
+ 
+-#[cfg(not(all(windows, target_arch = "x86_64")))]
++#[cfg(all(windows, target_vendor = "uwp", any(target_arch = "x86", target_arch = "arm")))]
++pub fn thread_cpu() -> Option<std::time::Duration> {
++    #[repr(C)]
++    struct FileTime { low: u32, high: u32 }
++    unsafe extern "system" {
++        fn GetCurrentThread() -> isize;
++        fn GetThreadTimes(thread: isize, created: *mut FileTime, exited: *mut FileTime,
++            kernel: *mut FileTime, user: *mut FileTime) -> i32;
++    }
++    let (mut created, mut exited, mut kernel, mut user) = (
++        FileTime { low: 0, high: 0 }, FileTime { low: 0, high: 0 },
++        FileTime { low: 0, high: 0 }, FileTime { low: 0, high: 0 });
++    // SAFETY: all four output pointers reference valid FILETIME-sized values;
++    // GetCurrentThread returns a pseudo-handle valid on this thread.
++    let ok = unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) };
++    if ok == 0 { return None; }
++    let ticks = |t: FileTime| (u64::from(t.high) << 32) | u64::from(t.low);
++    Some(std::time::Duration::from_nanos(ticks(kernel).saturating_add(ticks(user)).saturating_mul(100)))
++}
++
++#[cfg(not(any(all(windows, target_arch = "x86_64"), all(windows, target_vendor = "uwp", any(target_arch = "x86", target_arch = "arm")))))]
+ pub fn thread_cpu() -> Option<std::time::Duration> {
+     None
+ }
+diff --git a/crates/horizon-client/src/control/structured_type.rs b/crates/horizon-client/src/control/structured_type.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client/src/control/structured_type.rs
+@@ -0,0 +1,51 @@
++//! Ops-only structured text envelope; not registered or applied to production.
++use serde_json::{Value, json};
++
++pub const PREFIX: &str = "type-structured-v1 ";
++const MAX_TEXT_BYTES: usize = 240;
++const MAX_ENVELOPE_BYTES: usize = 1024;
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum Field { Name, Seed }
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub struct Args { field: Option<Field>, replace: bool, text: String }
++impl Args {
++    pub fn into_parts(self) -> (Option<Field>, bool, String) { (self.field, self.replace, self.text) }
++    pub fn from_value(value: &Value) -> Result<Self, String> {
++        let object = value.as_object().ok_or("expected type arguments object")?;
++        if object.keys().any(|key| !matches!(key.as_str(), "field" | "replace" | "text")) {
++            return Err("unknown type argument".into());
++        }
++        let field = match object.get("field") {
++            None => None,
++            Some(Value::String(name)) if name == "name" => Some(Field::Name),
++            Some(Value::String(name)) if name == "seed" => Some(Field::Seed),
++            _ => return Err("field must be name or seed".into()),
++        };
++        let replace = match object.get("replace") {
++            None => false,
++            Some(Value::Bool(value)) => *value,
++            _ => return Err("replace must be boolean".into()),
++        };
++        let text = object.get("text").and_then(Value::as_str).ok_or("text must be string")?;
++        // Preserve the current embedded control bound and control-character policy.
++        if text.len() > MAX_TEXT_BYTES || text.chars().any(char::is_control) {
++            return Err("type text exceeds the bound or contains control characters".into());
++        }
++        Ok(Self { field, replace, text: text.to_owned() })
++    }
++    pub fn line(&self) -> Result<String, String> {
++        let mut value = json!({"text":self.text,"replace":self.replace});
++        if let Some(field) = self.field {
++            value["field"] = json!(match field { Field::Name => "name", Field::Seed => "seed" });
++        }
++        let payload = value.to_string();
++        if payload.len() > MAX_ENVELOPE_BYTES { return Err("type envelope too long".into()); }
++        Ok(format!("{PREFIX}{payload}"))
++    }
++    pub fn parse_payload(payload: &str) -> Result<Self, String> {
++        if payload.len() > MAX_ENVELOPE_BYTES { return Err("type envelope too long".into()); }
++        let value: Value = serde_json::from_str(payload).map_err(|_| "invalid type envelope")?;
++        Self::from_value(&value)
++    }
++}
+diff --git a/crates/horizon-client/src/game/runtime/input_trace.rs b/crates/horizon-client/src/game/runtime/input_trace.rs
+--- a/crates/horizon-client/src/game/runtime/input_trace.rs
++++ b/crates/horizon-client/src/game/runtime/input_trace.rs
+@@ -177,7 +177,7 @@
+ /// Lines whose arguments can carry someone's data: the trace keeps the command
+ /// name and drops the rest.
+ const PRIVATE_ARGUMENTS: &[&str] = &[
+-    "chat", "command", "type", "signedit", "connect", "book", "publish",
++    "chat", "command", "type", "type-structured-v1", "signedit", "connect", "book", "publish",
+ ];
+ 
+ /// Whether `line` only reads.
+@@ -672,4 +672,16 @@
+         assert_eq!(trace.seq, 0);
+         assert!(trace.summary()["last_origin"].is_null());
+     }
+-}
++    #[test]
++    fn structured_type_arguments_are_private_even_before_payload_validation() {
++        for line in [
++            r#"type-structured-v1 {"text":"PRIVATE_LITERAL","field":"seed","replace":true}"#,
++            r#"  type-structured-v1   {"text":"PRIVATE_LITERAL"}  "#,
++            "type-structured-v1 {malformed PRIVATE_LITERAL",
++            "type-structured-v1",
++        ] {
++            assert_eq!(redact_command(line), "type-structured-v1 <redacted>");
++        }
++    }
++
++}

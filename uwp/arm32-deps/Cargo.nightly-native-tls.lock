@@ -2253,11 +2253,28 @@ dependencies = [
  "horizon-protocol",
  "horizon-threads",
  "horizon-uwp-https-bridge",
+ "horizon-uwp-mcp",
+ "horizon-uwp-oauth-transactions",
  "p256",
  "pollster",
  "raw-window-handle",
  "serde_json",
  "wgpu",
+]
+
+[[package]]
+name = "horizon-uwp-mcp"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "hmac",
+ "horizon-uwp-credential-store",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -2271,6 +2288,16 @@ version = "0.1.0"
 [[package]]
 name = "horizon-uwp-network"
 version = "0.1.0"
+
+[[package]]
+name = "horizon-uwp-oauth-transactions"
+version = "0.1.0"
+dependencies = [
+ "horizon-uwp-mcp",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
 
 [[package]]
 name = "horizon-uwp-picker"

@@ -6,7 +6,10 @@ use horizon_account_core::{
 };
 use horizon_client::auth::AuthSession;
 use std::path::Path;
-use std::{sync::{Arc, mpsc::TryRecvError}, time::Duration};
+use std::{
+    sync::{Arc, mpsc::TryRecvError},
+    time::Duration,
+};
 
 unsafe extern "C" {
     fn horizon_uwp_dialog_show(text: *const u8, len: usize, kind: u32) -> i32;
@@ -38,9 +41,15 @@ fn start_update_check(game_dir: &Path) {
     if let Some(receiver) =
         crate::update_check::spawn(enabled, installed, game_dir.join("update-check.json"))
     {
+        #[cfg(feature = "mcp")]
+        let flow = crate::mcp::preparation::Scope::capture();
         let _ = std::thread::Builder::new()
             .name("Horizon update notice".into())
             .spawn(move || {
+                #[cfg(feature = "mcp")]
+                let Ok(_flow) = crate::mcp::preparation::Scope::enter_captured(flow) else {
+                    return;
+                };
                 if let Ok(Some(notice)) = receiver.recv() {
                     let message = notice.message.as_bytes();
                     unsafe { horizon_uwp_page_update_notice(message.as_ptr(), message.len()) };
@@ -61,11 +70,18 @@ const ADD_ACCOUNT: u32 = 8;
 pub struct Selection {
     pub session: Option<AuthSession>,
     pub offline_name: Option<String>,
+    #[cfg(feature = "mcp")]
+    pub(crate) scoped_play: Option<crate::mcp::preparation::PlayOwner>,
 }
 
 fn closed() -> bool {
+    #[cfg(feature = "mcp")]
+    if crate::mcp::preparation::cancelled() {
+        return true;
+    }
     unsafe { horizon_uwp_window_closed() != 0 }
 }
+
 fn pump() {
     unsafe { horizon_uwp_pump_events() };
     unsafe { horizon_uwp_page_tick() };
@@ -108,6 +124,27 @@ fn prompt(text: &str, kind: u32) -> i32 {
         pump();
     }
     -1
+}
+#[cfg(feature = "mcp")]
+fn menu_prompt(text: &str) -> (i32, Option<crate::mcp::preparation::PlayOwner>) {
+    use crate::mcp::preparation;
+    if preparation::horizon_uwp_mcp_play_handoff_enabled() != 1 {
+        return (prompt(text, MENU), None);
+    }
+    if !show(text, MENU) {
+        return (-1, None);
+    }
+    let Ok(generation) = preparation::menu_generation() else {
+        return (-1, None);
+    };
+    while !closed() {
+        match preparation::take_menu_choice(generation) {
+            Ok(Some(choice)) => return choice,
+            Ok(None) => pump(),
+            Err(()) => return (-1, None),
+        }
+    }
+    (-1, None)
 }
 fn notice(text: &str) {
     let _ = prompt(text, NOTICE);
@@ -319,9 +356,14 @@ pub fn start(game_dir: &Path) -> Option<Selection> {
     if closed() {
         return None;
     }
+    #[cfg(feature = "mcp")]
+    let store: Arc<dyn SecretStore> = crate::mcp::preparation::account_store();
+    #[cfg(not(feature = "mcp"))]
     let store: Arc<dyn SecretStore> = Arc::new(CredentialLocker);
     let client_id = crate::account_client_id::client_id(option_env!("HORIZON_MSA_CLIENT_ID"));
     let mut active = Selection {
+        #[cfg(feature = "mcp")]
+        scoped_play: None,
         session: None,
         offline_name: None,
     };
@@ -346,8 +388,45 @@ pub fn start(game_dir: &Path) -> Option<Selection> {
         }
     }
     loop {
-        match prompt("Play Minecraft: Java Edition with Horizon.", MENU) {
+        #[cfg(feature = "mcp")]
+        let (menu_choice, scoped_play) = menu_prompt("Play Minecraft: Java Edition with Horizon.");
+        #[cfg(not(feature = "mcp"))]
+        let menu_choice = prompt("Play Minecraft: Java Edition with Horizon.", MENU);
+        match menu_choice {
             1 => {
+                #[cfg(feature = "mcp")]
+                if let Some(owner) = scoped_play {
+                    let selection = owner
+                        .with_native_context(|| {
+                            // Rebind after the owning choice; a store created before
+                            // Play must never confer its preparation-only authority.
+                            let store = crate::mcp::preparation::account_store();
+                            if let Some(id) = pending_online.as_ref() {
+                                let selected = ProfileStore::selected(store, id.clone()).ok()?;
+                                match wait(sign_in::restore(
+                                    client_id.map(str::to_owned),
+                                    Arc::new(selected),
+                                )) {
+                                    Outcome::Play(session, _) => Some(Selection {
+                                        session: Some(session),
+                                        offline_name: None,
+                                        scoped_play: None,
+                                    }),
+                                    _ => None,
+                                }
+                            } else {
+                                Some(active)
+                            }
+                        })
+                        .ok()
+                        .flatten();
+                    return selection
+                        .filter(|_| owner.is_current())
+                        .map(|mut selection| {
+                            selection.scoped_play = Some(owner);
+                            selection
+                        });
+                }
                 if let Some(id) = pending_online.as_ref() {
                     let selected = match ProfileStore::selected(Arc::clone(&store), id.clone()) {
                         Ok(selected) => selected,
@@ -362,6 +441,8 @@ pub fn start(game_dir: &Path) -> Option<Selection> {
                     )) {
                         Outcome::Play(session, _) => {
                             return Some(Selection {
+                                #[cfg(feature = "mcp")]
+                                scoped_play: None,
                                 session: Some(session),
                                 offline_name: None,
                             });
@@ -423,6 +504,8 @@ pub fn start(game_dir: &Path) -> Option<Selection> {
                             active_id = Some(profile.id);
                             pending_online = None;
                             active = Selection {
+                                #[cfg(feature = "mcp")]
+                                scoped_play: None,
                                 session: None,
                                 offline_name: Some(profile.name),
                             };
@@ -456,6 +539,8 @@ pub fn start(game_dir: &Path) -> Option<Selection> {
                                     active_id = Some(profile.id);
                                     pending_online = None;
                                     active = Selection {
+                                        #[cfg(feature = "mcp")]
+                                        scoped_play: None,
                                         session: None,
                                         offline_name: Some(profile.name),
                                     };
@@ -478,6 +563,8 @@ pub fn start(game_dir: &Path) -> Option<Selection> {
                                             active_id = None;
                                             pending_online = None;
                                             active = Selection {
+                                                #[cfg(feature = "mcp")]
+                                                scoped_play: None,
                                                 session: None,
                                                 offline_name: None,
                                             };
@@ -506,6 +593,8 @@ pub fn start(game_dir: &Path) -> Option<Selection> {
                         set_profile(Some(&session.name), 1);
                         set_skin(skin.as_deref());
                         active = Selection {
+                            #[cfg(feature = "mcp")]
+                            scoped_play: None,
                             session: Some(session),
                             offline_name: None,
                         };
@@ -514,6 +603,8 @@ pub fn start(game_dir: &Path) -> Option<Selection> {
                         active_id = None;
                         pending_online = None;
                         active = Selection {
+                            #[cfg(feature = "mcp")]
+                            scoped_play: None,
                             session: None,
                             offline_name: None,
                         };

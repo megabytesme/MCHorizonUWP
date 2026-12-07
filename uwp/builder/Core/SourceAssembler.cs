@@ -56,6 +56,21 @@ public static class SourceAssembler
                 await ApplyPatchAsync(git, destination, nativeRecovery, check: true);
                 await ApplyPatchAsync(git, destination, nativeRecovery, check: false);
             }
+            var armLumiaHorizonPatch = Path.Combine(bundle, "arm32-lumia-g2-g5.patch");
+            if (File.Exists(armLumiaHorizonPatch))
+            {
+                await VerifyAsync(armLumiaHorizonPatch, NightlyUwp.ArmLumiaHorizonPatchHash);
+                await ApplyPatchAsync(git, root, armLumiaHorizonPatch, check: true);
+                await ApplyPatchAsync(git, root, armLumiaHorizonPatch, check: false);
+            }
+            var armLumiaWgpuPatch = Path.Combine(bundle, "arm32-lumia-g1-g2-g3.patch");
+            if (File.Exists(armLumiaWgpuPatch))
+            {
+                await VerifyAsync(armLumiaWgpuPatch, NightlyUwp.ArmLumiaWgpuPatchHash);
+                var destination = Path.Combine(root, "third_party", "wgpu-dx11");
+                await ApplyPatchAsync(git, destination, armLumiaWgpuPatch, check: true);
+                await ApplyPatchAsync(git, destination, armLumiaWgpuPatch, check: false);
+            }
         }
     }
 

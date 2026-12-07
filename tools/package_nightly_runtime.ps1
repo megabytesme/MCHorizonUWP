@@ -14,7 +14,8 @@ param(
     [switch]$LegacyArm32Wasm,
     [string]$AngleBin,
     [string]$HostExecutable,
-    [switch]$NormalProfile
+    [switch]$NormalProfile,
+    [switch]$McpListener
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,6 +85,7 @@ $options = @{
     PackageVersion = $Version
     ReleaseMetadataPath = $metadata
 }
+if ($McpListener) { $options.McpListener = $true }
 if ($WasmStandardLibrary) { $options.WasmStandardLibrary = (Resolve-Path -LiteralPath $WasmStandardLibrary).Path }
 if ($EmbeddedNativeMods) { $options.EmbeddedNativeMods = (Resolve-Path -LiteralPath $EmbeddedNativeMods).Path }
 if ($AngleBin) {

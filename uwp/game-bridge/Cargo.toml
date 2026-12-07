@@ -10,6 +10,8 @@ publish = false
 crate-type = ["staticlib"]
 
 [features]
+mcp = ["dep:horizon-uwp-mcp", "dep:horizon-uwp-oauth-transactions"]
+mcp-input-test = ["mcp"]
 native-d3d11 = ["horizon-client/native-d3d11"]
 uwp-https = ["horizon-client/uwp-https", "dep:horizon-uwp-https-bridge"]
 native-d3d11-readback = ["horizon-client/native-d3d11-readback"]
@@ -34,6 +36,8 @@ serde_json = "1.0.151"
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "pkcs8"] }
 
 [target.'cfg(target_vendor = "uwp")'.dependencies]
+horizon-uwp-mcp = { path = "../mcp", optional = true }
+horizon-uwp-oauth-transactions = { path = "../mcp/transactional", optional = true }
 horizon-threads = { path = "../../crates/horizon-threads" }
 horizon-account-core = { path = "../../crates/horizon-account-core", optional = true }
 horizon-uwp-https-bridge = { path = "../https-bridge", optional = true }

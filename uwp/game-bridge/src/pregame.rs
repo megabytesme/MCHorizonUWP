@@ -28,6 +28,10 @@ const SAVED_ACCOUNT: u32 = 5;
 const REPLACE: u32 = 6;
 
 fn closed() -> bool {
+    #[cfg(feature = "mcp")]
+    if crate::mcp::preparation::cancelled() {
+        return true;
+    }
     unsafe { horizon_uwp_window_closed() != 0 }
 }
 fn pump() {
@@ -196,6 +200,9 @@ pub fn start() -> Option<Option<AuthSession>> {
     if closed() {
         return None;
     }
+    #[cfg(feature = "mcp")]
+    let store: Arc<dyn SecretStore> = crate::mcp::preparation::account_store();
+    #[cfg(not(feature = "mcp"))]
     let store: Arc<dyn SecretStore> = Arc::new(CredentialLocker);
     let client_id = crate::account_client_id::client_id(option_env!("HORIZON_MSA_CLIENT_ID"));
     loop {

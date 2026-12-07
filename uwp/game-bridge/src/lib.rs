@@ -1,8 +1,10 @@
 //! C ABI for embedding the actual Horizon game loop in a UWP host.
 
+#[cfg(all(target_vendor = "uwp", feature = "mcp"))]
+mod mcp;
+
 #[cfg(any(test, all(target_vendor = "uwp", feature = "uwp-account")))]
 mod account_client_id;
-
 
 #[cfg(all(target_vendor = "uwp", feature = "uwp-account"))]
 mod pregame;
@@ -256,8 +258,153 @@ pub extern "C" fn horizon_uwp_controller_navigation_stop() {
 // account session crosses that boundary only through this in-process slot;
 // it is consumed once and is never serialized to the command line or disk.
 #[cfg(all(target_vendor = "uwp", feature = "xaml-shell"))]
-static PREPARED_SESSION: std::sync::Mutex<Option<xaml_pregame::Selection>> =
-    std::sync::Mutex::new(None);
+static PREPARED_SESSION: std::sync::Mutex<Option<PreparedSelection>> = std::sync::Mutex::new(None);
+#[cfg(all(target_vendor = "uwp", feature = "xaml-shell"))]
+struct PreparedSelection {
+    selection: xaml_pregame::Selection,
+    #[cfg(feature = "mcp")]
+    flow: Option<std::sync::Arc<mcp::preparation_gate::ReadLease>>,
+    #[cfg(feature = "mcp")]
+    play: Option<mcp::preparation::PreparedPlay>,
+}
+/// # Safety
+/// expected_preparation is borrowed from the calling startup worker's live
+/// native Flow; out is writable. One retained native transfer per preparation.
+#[cfg(all(target_vendor = "uwp", feature = "mcp", feature = "xaml-shell"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn horizon_uwp_mcp_prepared_play_owner(
+    expected_preparation: *const std::ffi::c_void,
+    out: *mut *const std::ffi::c_void,
+) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    unsafe {
+        *out = std::ptr::null();
+    }
+    if mcp::preparation::horizon_uwp_mcp_play_handoff_enabled() != 1 {
+        return -1;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(mut slot) = PREPARED_SESSION.try_lock() else {
+            return -1;
+        };
+        let Some(prepared) = slot.as_mut() else {
+            return -1;
+        };
+        if !prepared.flow.as_ref().is_some_and(|flow| {
+            flow.is_current() && std::sync::Arc::as_ptr(flow).cast() == expected_preparation
+        }) {
+            return -1;
+        }
+        let Some(play) = prepared.play.as_mut() else {
+            return 0;
+        };
+        match play.retain_once(expected_preparation) {
+            Ok(owned) => {
+                unsafe {
+                    *out = owned;
+                }
+                1
+            }
+            Err(()) => -1,
+        }
+    }))
+    .unwrap_or(-1)
+}
+/// Read-only UI launch preflight, before native launch state or surface/input
+/// effects. Missing, busy or poisoned publication is denial, never local Play.
+/// # Safety
+/// Both inputs are borrowed from live native owners for the synchronous call;
+/// borrowed_owner may be null only for a confirmed local prepared selection.
+#[cfg(all(target_vendor = "uwp", feature = "mcp", feature = "xaml-shell"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn horizon_uwp_mcp_prepared_play_current(
+    expected_preparation: *const std::ffi::c_void,
+    borrowed_owner: *const std::ffi::c_void,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(slot) = PREPARED_SESSION.try_lock() else {
+            return 0;
+        };
+        let Some(prepared) = slot.as_ref() else {
+            return 0;
+        };
+        i32::from(unsafe {
+            mcp::preparation::prepared_context_current(
+                &prepared.flow,
+                prepared.play.as_ref(),
+                expected_preparation,
+                borrowed_owner,
+            )
+        })
+    }))
+    .unwrap_or(0)
+}
+/// Retire an exact scoped preparation on a proven no-engine-issued path.
+/// # Safety
+/// Both handles remain live throughout this synchronous call. Caller owns an
+/// actual cancellation/failure callback which cannot issue run_prepared, and
+/// has ruled out uncertain async registration. This performs no new effect.
+#[cfg(all(target_vendor = "uwp", feature = "mcp", feature = "xaml-shell"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn horizon_uwp_mcp_prepared_play_discard(
+    expected_preparation: *const std::ffi::c_void,
+    borrowed_owner: *const std::ffi::c_void,
+) -> i32 {
+    if mcp::preparation::horizon_uwp_mcp_play_handoff_enabled() != 1 {
+        return -1;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(mut slot) = PREPARED_SESSION.try_lock() else {
+            return -1;
+        };
+        let Some(prepared) = slot.as_ref() else {
+            return 0;
+        };
+        if !prepared
+            .flow
+            .as_ref()
+            .is_some_and(|flow| std::sync::Arc::as_ptr(flow).cast() == expected_preparation)
+            || !prepared.play.as_ref().is_some_and(|play| unsafe {
+                play.can_discard(expected_preparation, borrowed_owner)
+            })
+        {
+            return -1;
+        }
+        let retired = slot.take();
+        drop(slot);
+        drop(retired);
+        1
+    }))
+    .unwrap_or(-1)
+}
+#[cfg(all(target_vendor = "uwp", feature = "mcp"))]
+pub(crate) fn discard_prepared_for_mcp(deadline: std::time::Instant) -> bool {
+    #[cfg(feature = "xaml-shell")]
+    loop {
+        match PREPARED_SESSION.try_lock() {
+            Ok(mut slot) => {
+                let retired = slot.take();
+                drop(slot);
+                drop(retired);
+                return true;
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => return false,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    }
+    #[cfg(not(feature = "xaml-shell"))]
+    {
+        let _ = deadline;
+        true
+    }
+}
 
 #[cfg(all(target_vendor = "uwp", feature = "xaml-shell"))]
 #[unsafe(no_mangle)]
@@ -799,7 +946,9 @@ pub unsafe extern "C" fn horizon_uwp_server_list_remove(
             Ok(address) => address,
             Err(_) => return -1,
         };
-    match horizon_protocol::servers::remove_where(&game_dir.join("servers.dat"), |_, ip| ip == address) {
+    match horizon_protocol::servers::remove_where(&game_dir.join("servers.dat"), |_, ip| {
+        ip == address
+    }) {
         Ok(true) => 0,
         Ok(false) => 1,
         Err(_) => -1,
@@ -867,6 +1016,20 @@ fn configure_isolated_test(game_dir: &std::path::Path) {
             if game_dir.join("performance-trace.enabled").is_file() {
                 std::env::set_var("HORIZON_TRACE", game_dir.join("performance-trace.json"));
             }
+            let startup_trace = if game_dir.join("startup-trace.enabled").is_file() {
+                Some(game_dir.join("startup-trace.jsonl"))
+            } else {
+                game_dir.parent().and_then(|root| {
+                    root.join("startup-trace.enabled")
+                        .is_file()
+                        .then(|| root.join("startup-trace.jsonl"))
+                })
+            };
+            if let Some(path) = startup_trace {
+                #[cfg(feature = "mcp")]
+                mcp::set_trace_path(path.clone());
+                std::env::set_var("HORIZON_STARTUP_TRACE", path);
+            }
             if game_dir.join("audio-test.enabled").is_file() {
                 std::env::remove_var("HORIZON_NO_AUDIO");
             }
@@ -877,6 +1040,12 @@ fn configure_isolated_test(game_dir: &std::path::Path) {
 #[cfg(all(target_vendor = "uwp", feature = "xaml-shell"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn horizon_uwp_prepare(game_dir: *const u16, game_dir_len: usize) -> i32 {
+    #[cfg(feature = "mcp")]
+    let Ok(flow) = mcp::preparation::Scope::enter() else {
+        return 0;
+    };
+    #[cfg(feature = "mcp")]
+    mcp::phase("launcher_preparing");
     use std::os::windows::ffi::OsStringExt;
     if game_dir.is_null() {
         return -1;
@@ -884,9 +1053,19 @@ pub unsafe extern "C" fn horizon_uwp_prepare(game_dir: *const u16, game_dir_len:
     install_panic_reporter();
     let game_dir = unsafe { std::slice::from_raw_parts(game_dir, game_dir_len) };
     let game_dir = std::path::PathBuf::from(std::ffi::OsString::from_wide(game_dir));
+    #[cfg(feature = "mcp")]
+    mcp::report_game_settings_dir(&game_dir);
     configure_isolated_test(&game_dir);
     match xaml_pregame::start(&game_dir) {
-        Some(session) => {
+        Some(mut session) => {
+            #[cfg(feature = "mcp")]
+            if session.scoped_play.as_ref().is_some_and(|play| !play.is_current()) { return 0; }
+            #[cfg(feature = "mcp")]
+            if !flow.is_current() {
+                return 0;
+            }
+            #[cfg(feature = "mcp")]
+            mcp::phase("launcher_ready");
             #[cfg(feature = "native-touch-mod")]
             if save_touch_settings(&game_dir).is_err() {
                 report_failure("Horizon could not save the touch-control settings.");
@@ -898,10 +1077,30 @@ pub unsafe extern "C" fn horizon_uwp_prepare(game_dir: *const u16, game_dir_len:
             if slot.is_some() {
                 return -1;
             }
-            *slot = Some(session);
+            let prepared = PreparedSelection {
+                #[cfg(feature = "mcp")]
+                play: session.scoped_play.take().map(mcp::preparation::PreparedPlay::new),
+                selection: session,
+                #[cfg(feature = "mcp")]
+                flow: mcp::preparation::Scope::capture(),
+            };
+            #[cfg(feature = "mcp")]
+            if prepared.play.as_ref().is_some_and(|play| !play.is_current()) { return 0; }
+            #[cfg(feature = "mcp")]
+            if flow.publish(&mut *slot, prepared).is_err() {
+                return 0;
+            }
+            #[cfg(not(feature = "mcp"))]
+            {
+                *slot = Some(prepared);
+            }
             1
         }
-        None => 0,
+        None => {
+            #[cfg(feature = "mcp")]
+            mcp::phase("launcher_unavailable");
+            0
+        }
     }
 }
 
@@ -913,7 +1112,17 @@ pub unsafe extern "C" fn horizon_uwp_run(
     game_dir: *const u16,
     game_dir_len: usize,
 ) -> i32 {
-    unsafe { run(resources, resources_len, game_dir, game_dir_len, false) }
+    unsafe {
+        run(
+            resources,
+            resources_len,
+            game_dir,
+            game_dir_len,
+            false,
+            #[cfg(feature = "xaml-shell")]
+            None,
+        )
+    }
 }
 
 #[cfg(all(target_vendor = "uwp", feature = "xaml-shell"))]
@@ -925,6 +1134,25 @@ pub unsafe extern "C" fn horizon_uwp_run_prepared(
     game_dir_len: usize,
     renderer: u32,
 ) -> i32 {
+    let Some(prepared) = PREPARED_SESSION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take()
+    else {
+        return 0;
+    };
+    // Keep the original exact owner until the actual engine call returns,
+    // even after native took its separate startup/cleanup registration owner.
+    #[cfg(feature = "mcp")]
+    let _play = prepared.play;
+    #[cfg(feature = "mcp")]
+    if _play.as_ref().is_some_and(|play| !play.authorize_run()) { return 0; }
+    #[cfg(feature = "mcp")]
+    let Ok(_flow) = mcp::preparation::Scope::enter_captured(prepared.flow) else {
+        return 0;
+    };
+    #[cfg(feature = "mcp")]
+    mcp::phase("game_starting");
     let (renderer_name, backend) = match renderer {
         1 => ("angle", "gl"),
         2 => ("dx12", "dx12"),
@@ -960,7 +1188,16 @@ pub unsafe extern "C" fn horizon_uwp_run_prepared(
             if benchmark { "standard" } else { "" },
         );
     }
-    unsafe { run(resources, resources_len, game_dir, game_dir_len, true) }
+    unsafe {
+        run(
+            resources,
+            resources_len,
+            game_dir,
+            game_dir_len,
+            true,
+            Some(prepared.selection),
+        )
+    }
 }
 
 #[cfg(all(
@@ -974,7 +1211,11 @@ pub extern "C" fn horizon_uwp_prepare_native_renderer() -> i32 {
 }
 
 // Keep the host-kit ABI stable. The wgpu renderer owns its own surface setup.
-#[cfg(all(target_vendor = "uwp", feature = "xaml-shell", not(feature = "native-d3d11")))]
+#[cfg(all(
+    target_vendor = "uwp",
+    feature = "xaml-shell",
+    not(feature = "native-d3d11")
+))]
 #[unsafe(no_mangle)]
 pub extern "C" fn horizon_uwp_prepare_native_renderer() -> i32 {
     0x8000_4001_u32 as i32 // E_NOTIMPL
@@ -987,11 +1228,20 @@ unsafe fn run(
     game_dir: *const u16,
     game_dir_len: usize,
     prepared: bool,
+    #[cfg(feature = "xaml-shell")] prepared_selection: Option<xaml_pregame::Selection>,
 ) -> i32 {
+    #[cfg(feature = "mcp")]
+    let Ok(_flow) = mcp::preparation::Scope::enter() else {
+        return 0;
+    };
     use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
 
     install_panic_reporter();
+    #[cfg(feature = "mcp")]
+    mcp::install_game_hook();
+    #[cfg(feature = "mcp")]
+    let _mcp_game_lifetime = mcp::GameLifetime::outer_legacy();
     if resources.is_null() || game_dir.is_null() {
         report_failure("Horizon could not find its resource or data path.");
         return -1;
@@ -1010,14 +1260,13 @@ unsafe fn run(
     }
     #[cfg(feature = "xaml-shell")]
     let selection = if prepared {
-        PREPARED_SESSION
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
+        prepared_selection
     } else {
         pregame::start().map(|session| xaml_pregame::Selection {
             session,
             offline_name: None,
+            #[cfg(feature = "mcp")]
+            scoped_play: None,
         })
     };
     #[cfg(feature = "xaml-shell")]
@@ -1078,12 +1327,17 @@ fn run_upstream(
 ) -> horizon_client::Result<()> {
     #[cfg(feature = "uwp-wasm")]
     {
+        #[cfg(feature = "mcp")]
+        let preparation = mcp::preparation::Scope::capture();
         // The outer WinRT pool worker has no stack reservation guarantee.
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .name("Horizon game".into())
                 .stack_size(horizon_mod_host::UWP_WASM_HOST_STACK)
                 .spawn_scoped(scope, move || {
+                    #[cfg(feature = "mcp")]
+                    let _preparation = mcp::preparation::Scope::enter_captured(preparation)
+                        .map_err(|_| std::io::Error::other("Game preparation was cancelled"))?;
                     let _apartment = GameApartment::initialize()?;
                     start_upstream(resources, game_dir, session)
                         .map_err(|error| std::io::Error::other(error.to_string()))
@@ -1133,6 +1387,8 @@ fn start_upstream(
     game_dir: &std::path::Path,
     session: Option<horizon_client::auth::AuthSession>,
 ) -> horizon_client::Result<()> {
+    #[cfg(feature = "mcp")]
+    let _mcp_game_lifetime = mcp::GameLifetime::actual_engine();
     let startup = horizon_client::entry::prepare_uwp(resources, game_dir)?;
     // The trusted gyro mod uses the app-local game directory for its opt-in trace.
     // HORIZON_HOME can point to a separate logging directory.

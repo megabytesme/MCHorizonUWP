@@ -18,6 +18,17 @@
 #include <windows.system.profile.h>
 #include <windows.system.threading.h>
 #include <windows.security.credentials.h>
+#ifdef HORIZON_UWP_MCP
+#include <windows.security.cryptography.h>
+#include "../../mcp/host/McpListener.h"
+#include "McpStartupPolicy.h"
+#include "McpLauncherJobs.h"
+#include "McpScopedRendererUpdate.h"
+#include "McpScopedLauncherJobs.h"
+#include "McpScopedPlayJobs.h"
+#endif
+#include "McpPreparationFlow.h"
+#include "McpPlayHandoff.h"
 #include <windows.ui.h>
 #include <windows.ui.core.h>
 #include <windows.ui.text.h>
@@ -122,6 +133,32 @@ extern "C" ptrdiff_t __cdecl horizon_uwp_server_status(const uint8_t*, size_t, u
 extern "C" ptrdiff_t __cdecl horizon_uwp_world_summary(const uint16_t*, size_t, uint8_t*, size_t);
 extern "C" int32_t __cdecl horizon_uwp_dispatch_ui_sync(void(__cdecl*)(void*), void*);
 extern "C" void __cdecl horizon_uwp_register_game_surface(void*);
+#ifdef HORIZON_UWP_MCP
+extern "C" int __cdecl horizon_vault_get(const unsigned char*, size_t, unsigned char**, size_t*);
+extern "C" void __cdecl horizon_vault_free(void*, size_t);
+extern "C" void __cdecl horizon_uwp_mcp_connection(void*, void*, horizon_mcp_read_fn, horizon_mcp_write_fn);
+extern "C" void __cdecl horizon_uwp_mcp_revoke();
+extern "C" void __cdecl horizon_uwp_mcp_activate();
+extern "C" int32_t __cdecl horizon_uwp_mcp_oauth_ready();
+extern "C" int32_t __cdecl horizon_uwp_mcp_register_ui_thread();
+extern "C" int32_t __cdecl horizon_uwp_mcp_prepare_settings(const uint16_t*, size_t);
+extern "C" int32_t __cdecl horizon_uwp_mcp_revoke_checked();
+extern "C" int32_t __cdecl horizon_uwp_mcp_game_quiescent();
+extern "C" void __cdecl horizon_uwp_mcp_close_fast();
+extern "C" int32_t __cdecl horizon_uwp_mcp_scoped_mode();
+extern "C" int32_t __cdecl horizon_uwp_mcp_scoped_active();
+extern "C" int32_t __cdecl horizon_uwp_mcp_prepare_activation(const uint16_t*, size_t, void**);
+extern "C" int32_t __cdecl horizon_uwp_mcp_activate_checked(void*);
+extern "C" void __cdecl horizon_uwp_mcp_discard_activation(void*);
+extern "C" int __cdecl horizon_uwp_mcp_destructive_begin(void**);
+extern "C" int __cdecl horizon_uwp_mcp_destructive_ready(const void*);
+extern "C" void __cdecl horizon_uwp_mcp_destructive_end(void*,int);
+extern "C" int __cdecl horizon_auth_state_lease_held();
+extern "C" int __cdecl horizon_mcp_enrollment_prepare();
+extern "C" int __cdecl horizon_mcp_enrollment_pending();
+extern "C" int __cdecl horizon_mcp_enrollment_ready();
+extern "C" int __cdecl horizon_mcp_enrollment_process();
+#endif
 #if defined(HORIZON_UWP_NATIVE_D3D11) || defined(HORIZON_UWP_ANGLE) || defined(HORIZON_UWP_DX12) || defined(HORIZON_UWP_WGPU_D3D11)
 #define HORIZON_UWP_HAS_SWAPCHAIN_PANEL 1
 #endif
@@ -135,6 +172,250 @@ extern "C" void __cdecl horizon_uwp_gyro_set_orientation(int);
 #endif
 
 namespace {
+#ifdef HORIZON_UWP_MCP
+void mcp_launcher_set_authority(bool enabled);
+bool mcp_launcher_try_close();
+bool mcp_lifecycle_wants_start();
+std::shared_ptr<std::atomic<bool>> cancel_preparation_ui();
+void finish_destructive_process(std::shared_ptr<void> intent_owner);
+struct McpDestructiveOwner {
+    void* intent=nullptr;
+    std::atomic<int> result{0};
+    ~McpDestructiveOwner() {horizon_uwp_mcp_destructive_end(intent,result.load());}
+};
+struct McpDestructive {
+    std::shared_ptr<McpDestructiveOwner> owner;
+    std::shared_ptr<std::atomic<bool>> ui;
+    DWORD worker=0;
+    bool begin() {
+        if (horizon_uwp_mcp_scoped_mode() && horizon_mcp_preparation::current) return false;
+        worker=GetCurrentThreadId();
+        owner=std::make_shared<McpDestructiveOwner>();
+        if (horizon_uwp_mcp_destructive_begin(&owner->intent)!=1) return false;
+        if (!horizon_uwp_mcp_scoped_mode()) return true;
+        ui=cancel_preparation_ui(); return bool(ui);
+    }
+    bool wait() {
+        if (!horizon_uwp_mcp_scoped_mode()) return true;
+        if (!owner || !owner->intent || GetCurrentThreadId()!=worker) return false;
+        const auto deadline=GetTickCount64()+2000;
+        do {
+            if (ui && ui->load(std::memory_order_acquire) && horizon_uwp_mcp_destructive_ready(owner->intent)==1) return true;
+            Sleep(2);
+        } while (GetTickCount64()<deadline);
+        return false;
+    }
+};
+struct McpActivation {
+    void* ticket = nullptr;
+    McpActivation() = default;
+    McpActivation(const McpActivation&) = delete;
+    McpActivation& operator=(const McpActivation&) = delete;
+    ~McpActivation() { horizon_uwp_mcp_discard_activation(ticket); }
+    int prepare(Platform::String^ root) { return horizon_uwp_mcp_prepare_activation(reinterpret_cast<const uint16_t*>(root->Data()), root->Length(), &ticket); }
+    int activate() { auto owned = ticket; ticket = nullptr; return horizon_uwp_mcp_activate_checked(owned); }
+};
+// Credential Locker is the authority for both enabling the listener and its
+// identity. Missing or invalid provisioning must never expose an endpoint.
+struct McpSecret {
+    std::vector<unsigned char> bytes;
+    ~McpSecret() { if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size()); }
+};
+
+int mcp_read_secret_status(const char* key, McpSecret& value) {
+    unsigned char* raw = nullptr;
+    size_t length = 0;
+    const int status = horizon_vault_get(reinterpret_cast<const unsigned char*>(key), strlen(key), &raw, &length);
+    if (status != 0 || !raw || !length || length > 65536) {
+        if (raw) horizon_vault_free(raw, length);
+        return status == 1 && !raw && !length ? 1 : -1;
+    }
+    try { value.bytes.assign(raw, raw + length); }
+    catch (...) { horizon_vault_free(raw, length); throw; }
+    horizon_vault_free(raw, length);
+    return 0;
+}
+bool mcp_read_secret(const char* key, McpSecret& value) { return mcp_read_secret_status(key, value) == 0; }
+
+bool mcp_decode_der(const McpSecret& encoded, McpSecret& decoded) {
+    struct WipedText {
+        std::wstring value;
+        ~WipedText() { if (!value.empty()) SecureZeroMemory(&value[0], value.size() * sizeof(wchar_t)); }
+    } text;
+    auto& base64 = text.value;
+    base64.reserve(encoded.bytes.size());
+    for (auto ch : encoded.bytes) {
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+              (ch >= '0' && ch <= '9') || ch == '+' || ch == '/' || ch == '=')) return false;
+        base64.push_back(static_cast<wchar_t>(ch));
+    }
+    try {
+        auto buffer = Windows::Security::Cryptography::CryptographicBuffer::DecodeFromBase64String(
+            ref new Platform::String(base64.data(), static_cast<unsigned>(base64.size())));
+        auto reader = DataReader::FromBuffer(buffer);
+        auto bytes = ref new Platform::Array<unsigned char>(buffer->Length);
+        reader->ReadBytes(bytes);
+        decoded.bytes.assign(bytes->Data, bytes->Data + bytes->Length);
+        if (bytes->Length) SecureZeroMemory(bytes->Data, bytes->Length);
+        return !decoded.bytes.empty();
+    } catch (...) {
+        return false;
+    }
+}
+
+bool start_mcp_from_vault() {
+    // Worker-only. Use the same explicit game settings directory passed to
+    // horizon_uwp_prepare, before any listener can accept scoped clients.
+    try {
+        auto settings_local = ApplicationData::Current->LocalFolder->Path;
+        auto settings_game = Platform::String::Concat(settings_local, L"\\game");
+        McpActivation activation;
+        if (activation.prepare(settings_game) != 1) return false;
+        McpSecret address, port, cert64, key64, bearer, cert, key;
+        if (!mcp_read_secret("mcp.listen.address.v1", address) ||
+            !mcp_read_secret("mcp.listen.port.v1", port) ||
+            !mcp_read_secret("mcp.tls.cert.v1", cert64) ||
+            !mcp_read_secret("mcp.tls.key.v1", key64)) {
+            horizon_uwp_trace_shell_event("MCP disabled: protected configuration unavailable");
+            return false;
+        }
+        unsigned port_number = 0;
+        for (auto ch : port.bytes) {
+            if (ch < '0' || ch > '9' || port_number > 6553) return false;
+            port_number = port_number * 10 + ch - '0';
+        }
+        if (!port_number || port_number > 65535 || !mcp_decode_der(cert64, cert) || !mcp_decode_der(key64, key)) return false;
+        std::string bind_address(address.bytes.begin(), address.bytes.end());
+        if (bind_address.find('\0') != std::string::npos) return false;
+        const auto bearer_status = mcp_read_secret_status("mcp.pc.bearer.v1", bearer);
+        const bool bearer_valid = bearer_status == 0 && bearer.bytes.size() == 64 &&
+            std::all_of(bearer.bytes.begin(), bearer.bytes.end(), [](unsigned char ch) {
+                return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+            });
+        const auto credential_state = bearer_status == 1 ? McpCredentialState::Absent :
+            bearer_status != 0 ? McpCredentialState::StoreError :
+            bearer_valid ? McpCredentialState::Valid : McpCredentialState::Invalid;
+        const auto decision = mcp_startup_decision(credential_state);
+        if (decision == McpStartupDecision::Reject) return false;
+        // OAuth-only startup must arm the session guard and validate the exact
+        // protected policy, issuer and trust before any socket becomes live.
+        const bool oauth_only = decision == McpStartupDecision::CheckOAuth;
+        if (oauth_only && !mcp_oauth_authorized(horizon_uwp_mcp_oauth_ready())) return false;
+        const int result = horizon_mcp_listener_start(bind_address.c_str(), static_cast<uint16_t>(port_number),
+            cert.bytes.data(), cert.bytes.size(), key.bytes.data(), key.bytes.size(),
+            horizon_uwp_mcp_connection, nullptr);
+        if (result == 0) {
+            if (!mcp_lifecycle_wants_start()) { horizon_uwp_mcp_close_fast(); horizon_mcp_listener_stop(); (void)horizon_uwp_mcp_revoke_checked(); return false; }
+            mcp_launcher_set_authority(true);
+            if (activation.activate() != 1) {
+                horizon_uwp_mcp_close_fast(); mcp_launcher_set_authority(false);
+                horizon_mcp_listener_stop(); (void)horizon_uwp_mcp_revoke_checked(); return false;
+            }
+        }
+        else if (oauth_only) horizon_uwp_mcp_revoke();
+        horizon_uwp_trace_shell_event(result == 0 ? "MCP listener started" : "MCP listener start failed");
+        return result == 0;
+    } catch (...) { horizon_uwp_trace_shell_event("MCP protected configuration failed"); return false; }
+}
+
+std::mutex mcp_lifecycle_mutex;
+std::atomic<bool> mcp_desired{false};
+std::atomic<bool> mcp_closed{false};
+std::atomic<bool> mcp_poll_queued{false};
+bool mcp_started = false; // guarded by mcp_lifecycle_mutex
+bool mcp_enrollment_ready = false;
+bool mcp_enrollment_waiting_game = false; // worker lifecycle mutex only
+ThreadPoolTimer^ mcp_enrollment_timer;
+bool mcp_lifecycle_wants_start() { return mcp_desired.load() && !mcp_closed.load(); }
+
+// Caller owns lifecycle mutex and is a worker. Scoped fast-close must precede
+// listener stop; stop interrupts sockets and releases TLS completion owners.
+// Checked revoke then marks/invalidate/drains storage and exact captured gates.
+bool stop_mcp_on_worker() {
+    const bool scoped = horizon_uwp_mcp_scoped_mode() != 0;
+    horizon_uwp_mcp_close_fast();
+    const bool legacy_quiesced = scoped ? mcp_launcher_try_close() : (mcp_launcher_set_authority(false), true);
+    if (scoped && mcp_started) { horizon_mcp_listener_stop(); mcp_started = false; }
+    const bool stopped = horizon_uwp_mcp_revoke_checked() == 1 && legacy_quiesced;
+    if (!scoped && mcp_started) { horizon_mcp_listener_stop(); mcp_started = false; }
+    if (!stopped) {
+        mcp_closed.store(true);
+        horizon_uwp_trace_shell_event("MCP shutdown unconfirmed: restart required; authorization data retained");
+    }
+    return stopped;
+}
+bool mcp_settings_allowed_on_worker() {
+    if (!horizon_uwp_mcp_scoped_mode()) return true;
+    if (horizon_uwp_mcp_preparation_closed()) return false;
+    try {
+        auto local = ApplicationData::Current->LocalFolder->Path;
+        auto root = Platform::String::Concat(local, L"\\game");
+        return horizon_uwp_mcp_prepare_settings(reinterpret_cast<const uint16_t*>(root->Data()), root->Length()) == 1;
+    } catch (...) { horizon_uwp_mcp_close_fast(); return false; }
+}
+
+// Both bind and stop may block on I/O or workers. Serialize them away from the
+// XAML thread and reconcile the latest lifecycle state after every transition.
+void schedule_mcp_lifecycle(bool desired, Windows::ApplicationModel::SuspendingDeferral^ deferral = nullptr, bool poll = false) {
+    if (!poll) {
+        mcp_desired.store(desired && !mcp_closed.load());
+        if (!desired) horizon_uwp_mcp_close_fast();
+    }
+    else if (mcp_poll_queued.exchange(true)) return;
+    try {
+        ThreadPool::RunAsync(ref new WorkItemHandler([deferral, poll](IAsyncAction^) {
+            try {
+                std::lock_guard<std::mutex> guard(mcp_lifecycle_mutex);
+                const bool scoped = horizon_uwp_mcp_scoped_mode() != 0;
+                const bool settings_allowed = mcp_settings_allowed_on_worker();
+                if (scoped && mcp_started && (!settings_allowed || !horizon_uwp_mcp_scoped_active())) (void)stop_mcp_on_worker();
+                if (mcp_lifecycle_wants_start()) {
+                    bool enrollment_processed = false;
+                    if (!mcp_enrollment_ready) mcp_enrollment_ready = horizon_mcp_enrollment_prepare() == 0;
+                    if (mcp_enrollment_ready && horizon_mcp_enrollment_pending()) {
+                        McpDestructive destructive;
+                        const bool intent=destructive.begin();
+                        const bool quiesced = intent && (mcp_enrollment_waiting_game || stop_mcp_on_worker());
+                        const bool ready=quiesced && destructive.wait();
+                        mcp_enrollment_waiting_game = intent && !ready;
+                        if (ready) {
+                            destructive.owner->result.store(-1); // uncertain until native commit confirms
+                            const auto result = horizon_mcp_enrollment_process();
+                            if (result==1 || result==2) destructive.owner->result.store(1);
+                            mcp_enrollment_ready = horizon_mcp_enrollment_ready() != 0;
+                            enrollment_processed = true;
+                            horizon_uwp_trace_shell_event(result == 1 ? "MCP authorization imported" :
+                                result == 2 ? "MCP authorization revoked" : "MCP enrollment rejected");
+                            if (scoped) {
+                                mcp_closed.store(true);mcp_desired.store(false);
+                                finish_destructive_process(destructive.owner);
+                            }
+                        } else horizon_uwp_trace_shell_event("MCP enrollment pending: execution has not confirmed quiescence");
+                    } else mcp_enrollment_waiting_game = false;
+                    if (!mcp_started && settings_allowed && !mcp_enrollment_waiting_game && (!scoped || !horizon_uwp_mcp_preparation_closed()) && mcp_lifecycle_wants_start() && (!poll || enrollment_processed || scoped)) mcp_started = start_mcp_from_vault();
+                } else {
+                    if (!scoped || mcp_started) {
+                        (void)stop_mcp_on_worker();
+                        horizon_uwp_trace_shell_event("MCP listener stopped");
+                    }
+                }
+            } catch (...) {
+                if (horizon_uwp_mcp_scoped_mode()) {
+                    horizon_uwp_mcp_close_fast();
+                    try { (void)stop_mcp_on_worker(); } catch (...) { mcp_closed.store(true); }
+                }
+                horizon_uwp_trace_shell_event("MCP lifecycle operation failed");
+            }
+            if (poll) mcp_poll_queued.store(false);
+            if (deferral) deferral->Complete();
+        }));
+    } catch (...) {
+        if (poll) mcp_poll_queued.store(false);
+        if (deferral) deferral->Complete();
+        horizon_uwp_trace_shell_event("MCP lifecycle scheduling failed");
+    }
+}
+#endif
 char last_shell_stage[128] = "process startup";
 constexpr double custom_title_bar_height = 32.0;
 
@@ -173,6 +454,10 @@ void probe_stage(const wchar_t* value) {
 #define PROBE_STAGE(value) probe_stage(value)
 std::atomic<int> choice{-1};
 std::atomic<unsigned> prompt_generation{0};
+std::mutex prompt_choice_mutex;
+#ifdef HORIZON_UWP_MCP
+McpPlayHandoff mcp_play_handoff;
+#endif
 std::atomic<unsigned> skin_generation{0};
 CoreDispatcher^ dispatcher;
 struct ViewColor {
@@ -232,9 +517,17 @@ Grid^ app_title_bar;
 FrameworkElement^ launcher_content;
 Grid^ game_loading_overlay;
 ProgressRing^ game_loading_spinner;
+// UI-thread state belongs to a Play session, not a swap-chain size/orientation.
+bool game_view_active = false;
+bool game_frame_visible = false;
 ColumnDefinition^ title_bar_left_padding;
 ColumnDefinition^ title_bar_right_padding;
 ContentControl^ content;
+#ifdef HORIZON_UWP_MCP
+// These references belong to the currently installed home view, on the UI thread.
+TextBlock^ mcp_home_renderer_status;
+AppBarButton^ mcp_home_start_button;
+#endif
 #ifdef HORIZON_UWP_HAS_SWAPCHAIN_PANEL
 SwapChainPanel^ game_surface;
 HRESULT detach_game_swapchain() {
@@ -324,6 +617,10 @@ TextBox^ offline_name_box;
 Platform::String^ prompt_text = L"";
 unsigned prompt_kind = 0;
 unsigned displayed_generation = 0;
+#ifdef HORIZON_UWP_MCP
+unsigned mcp_account_option_count = 0;
+std::vector<std::wstring> mcp_account_options;
+#endif
 char page_switch_error[256] = {};
 constexpr unsigned kRendererCount = 4;
 bool renderer_known = false;
@@ -499,7 +796,7 @@ void load_latest_log(TextBox^ output) {
     output->Text = L"Loading the latest game log\u2026";
     auto root = ApplicationData::Current->LocalFolder->Path;
     auto path = Platform::String::Concat(root, L"\\game\\logs\\latest.log");
-    ThreadPool::RunAsync(ref new WorkItemHandler([path, output](IAsyncAction^) {
+    ThreadPool::RunAsync(ref new WorkItemHandler(horizon_mcp_preparation::work<IAsyncAction^>([path, output](IAsyncAction^) {
         Platform::String^ result = L"No game log is available yet.";
         HANDLE file = CreateFile2(path->Data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, nullptr);
         if (file != INVALID_HANDLE_VALUE) {
@@ -521,16 +818,16 @@ void load_latest_log(TextBox^ output) {
             }
             CloseHandle(file);
         }
-        try { dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([output, result]() { output->Text = result; })); }
+        try { dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([output, result]() { output->Text = result; }))); }
         catch (...) {}
-    }));
+    })));
 }
 
 void load_shell_log(TextBox^ output) {
     output->Text = L"Loading launcher lifecycle log…";
     auto path = Platform::String::Concat(
         ApplicationData::Current->LocalFolder->Path, L"\\horizon-uwp-lifecycle.log");
-    ThreadPool::RunAsync(ref new WorkItemHandler([path, output](IAsyncAction^) {
+    ThreadPool::RunAsync(ref new WorkItemHandler(horizon_mcp_preparation::work<IAsyncAction^>([path, output](IAsyncAction^) {
         Platform::String^ result = L"No launcher lifecycle events have been recorded yet.";
         HANDLE file = CreateFile2(path->Data(), GENERIC_READ,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, nullptr);
@@ -557,18 +854,18 @@ void load_shell_log(TextBox^ output) {
         }
         try {
             dispatcher->RunAsync(CoreDispatcherPriority::Normal,
-                ref new DispatchedHandler([output, result]() { output->Text = result; }));
+                ref new DispatchedHandler(horizon_mcp_preparation::ui([output, result]() { output->Text = result; })));
         } catch (...) {}
-    }));
+    })));
 }
 
 void load_installed_notes(TextBlock^ output) {
     try {
         auto package = Windows::ApplicationModel::Package::Current->InstalledLocation;
         auto context = task_continuation_context::use_current();
-        create_task(package->GetFileAsync(L"horizon-release-notes.txt")).then([](StorageFile^ file) {
-            return FileIO::ReadTextAsync(file);
-        }, context).then([output](task<Platform::String^> pending) {
+        horizon_mcp_preparation::setup([&]() { return create_task(package->GetFileAsync(L"horizon-release-notes.txt")).then(horizon_mcp_preparation::continuation<StorageFile^>([](StorageFile^ file) {
+            return horizon_mcp_preparation::setup([=]() {return create_task(FileIO::ReadTextAsync(file));});
+        }), context).then(horizon_mcp_preparation::continuation<task<Platform::String^>>([output](task<Platform::String^> pending) {
             try {
                 auto body = pending.get();
                 constexpr size_t notes_limit = 1024u * 1024u;
@@ -625,7 +922,7 @@ void load_installed_notes(TextBlock^ output) {
                 }
                 output->Text = ref new Platform::String(clean.data(), static_cast<unsigned>(clean.size()));
             } catch (...) { output->Text = L"Release notes were not included with this build."; }
-        }, context);
+        }), context); });
     } catch (...) { output->Text = L"Release notes were not included with this build."; }
 }
 
@@ -739,6 +1036,7 @@ std::wstring decode_utf8(const uint8_t* bytes, size_t length) {
 }
 
 void choose(int value, unsigned generation) {
+    std::lock_guard<std::mutex> guard(prompt_choice_mutex);
     if (generation != prompt_generation.load()) {
         horizon_uwp_trace_shell_event("ignored stale start or account selection");
         return;
@@ -935,7 +1233,7 @@ void request_server_status(const std::wstring& address) {
     current.pending = true;
     auto local = ApplicationData::Current->LocalFolder->Path;
     const auto cached_image = current.image;
-    ThreadPool::RunAsync(ref new WorkItemHandler([address, local, cached_image](IAsyncAction^) {
+    ThreadPool::RunAsync(ref new WorkItemHandler(horizon_mcp_preparation::work<IAsyncAction^>([address, local, cached_image](IAsyncAction^) {
         ServerDetails result; result.image = cached_image;
         const auto utf8 = encode_utf8(address);
         std::vector<uint8_t> data(64 * 1024);
@@ -955,7 +1253,7 @@ void request_server_status(const std::wstring& address) {
         }
         if (!result.online) { result.motd = L"Server unavailable"; result.players = L""; }
         result.checked = GetTickCount64();
-        try { dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([address, result]() {
+        try { dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([address, result]() {
             const auto exists = std::find_if(server_entries.begin(), server_entries.end(),
                 [&address](const SavedServer& server) { return server.address == address; });
             if (exists == server_entries.end()) { server_details.erase(address); return; }
@@ -964,12 +1262,12 @@ void request_server_status(const std::wstring& address) {
             if (view != server_views.end()) apply_server_details(view->second, result);
             // Start-screen activation can block in a shell broker call. Keep
             // optional tile notifications off the dispatcher that presents the game.
-            ThreadPool::RunAsync(ref new WorkItemHandler([server = *exists, result](IAsyncAction^) {
+            ThreadPool::RunAsync(ref new WorkItemHandler(horizon_mcp_preparation::work<IAsyncAction^>([server = *exists, result](IAsyncAction^) {
                 update_server_secondary_tile(server, result);
-            }));
+            })));
             if (live_tile_options & 4) update_live_tile();
-        })); } catch (...) {}
-    }));
+        }))); } catch (...) {}
+    })));
 }
 
 void load_server_entries() {
@@ -1153,6 +1451,9 @@ void update_pinned_world_tiles(Platform::String^ local) {
 }
 
 void update_live_tile() {
+    const auto preparation=horizon_mcp_preparation::capture();
+    horizon_mcp_preparation::Scope preparation_scope(preparation);
+    if (!horizon_mcp_preparation::allowed(preparation)) return;
     const unsigned generation = tile_generation.fetch_add(1) + 1;
     const unsigned options = live_tile_options;
     const unsigned kind = profile_kind;
@@ -1161,8 +1462,8 @@ void update_live_tile() {
     const auto servers = server_entries;
     const auto statuses = server_details;
     const auto local = ApplicationData::Current->LocalFolder->Path;
-    ThreadPool::RunAsync(ref new WorkItemHandler([local](IAsyncAction^) { update_pinned_world_tiles(local); }));
-    ThreadPool::RunAsync(ref new WorkItemHandler([options, kind, has_skin, account_name, servers, statuses, local, generation](IAsyncAction^) {
+    ThreadPool::RunAsync(ref new WorkItemHandler(horizon_mcp_preparation::work<IAsyncAction^>([local](IAsyncAction^) { update_pinned_world_tiles(local); })));
+    ThreadPool::RunAsync(ref new WorkItemHandler(horizon_mcp_preparation::work<IAsyncAction^>([options, kind, has_skin, account_name, servers, statuses, local, generation](IAsyncAction^) {
         try {
             if (options == 0) {
                 if (tile_generation.load() == generation) {
@@ -1215,7 +1516,7 @@ void update_live_tile() {
                 updater->Update(ref new TileNotification(document));
             }
         } catch (...) { /* Live tiles are optional and must not block the launcher. */ }
-    }));
+    })));
 }
 
 std::wstring secondary_tile_id(const std::wstring& kind, const std::wstring& target) {
@@ -1241,14 +1542,14 @@ void refresh_secondary_tile_pin(AppBarButton^ button, const std::wstring& kind, 
     button->Label = L"Pin to Start";
     const auto id = secondary_tile_id(kind, target);
     const Platform::WeakReference weak(button);
-    create_task([id]() {
+    horizon_mcp_preparation::setup([&]() { return create_task(horizon_mcp_preparation::continuation_void([id]() {
         return SecondaryTile::Exists(ref new Platform::String(id.c_str()));
-    }).then([weak](task<bool> result) {
+    })).then(horizon_mcp_preparation::continuation<task<bool>>([weak](task<bool> result) {
         try {
             auto current = weak.Resolve<AppBarButton>();
             if (current && result.get()) current->Label = L"Unpin";
         } catch (...) {}
-    }, task_continuation_context::use_current());
+    }), task_continuation_context::use_current()); });
 }
 
 void toggle_secondary_tile(const std::wstring& kind, const std::wstring& target, const std::wstring& title) {
@@ -1257,9 +1558,9 @@ void toggle_secondary_tile(const std::wstring& kind, const std::wstring& target,
         auto tile_id = ref new Platform::String(id.c_str());
         if (SecondaryTile::Exists(tile_id)) {
             auto tile = ref new SecondaryTile(tile_id);
-            create_task(tile->RequestDeleteAsync()).then([](task<bool> done) {
+            horizon_mcp_preparation::setup([&]() { return create_task(tile->RequestDeleteAsync()).then(horizon_mcp_preparation::continuation<task<bool>>([](task<bool> done) {
                 try { if (done.get()) refresh(); } catch (...) {}
-            }, task_continuation_context::use_current());
+            }), task_continuation_context::use_current()); });
             return;
         }
         auto logo = ref new Uri(L"ms-appx:///Assets/Square150x150Logo.png");
@@ -1267,7 +1568,7 @@ void toggle_secondary_tile(const std::wstring& kind, const std::wstring& target,
         auto tile = ref new SecondaryTile(tile_id, ref new Platform::String(title.c_str()),
             ref new Platform::String(args.c_str()), logo, TileSize::Square150x150);
         tile->VisualElements->ShowNameOnSquare150x150Logo = true;
-        create_task(tile->RequestCreateAsync()).then([id, title, kind, target](task<bool> done) {
+        horizon_mcp_preparation::setup([&]() { return create_task(tile->RequestCreateAsync()).then(horizon_mcp_preparation::continuation<task<bool>>([id, title, kind, target](task<bool> done) {
             try {
                 if (!done.get()) return;
                 std::wstring detail = target, image;
@@ -1290,7 +1591,7 @@ void toggle_secondary_tile(const std::wstring& kind, const std::wstring& target,
                 TileUpdateManager::CreateTileUpdaterForSecondaryTile(ref new Platform::String(id.c_str()))->Update(ref new TileNotification(xml));
                 refresh();
             } catch (...) {}
-        }, task_continuation_context::use_current());
+        }), task_continuation_context::use_current()); });
     } catch (Platform::Exception^) { show_message(L"Pin to Start", L"Windows could not create or remove this tile."); }
 }
 
@@ -1298,30 +1599,33 @@ void persist_tile_skin(WriteableBitmap^ image, unsigned generation) {
     if (!image) return;
     try {
         auto context = task_continuation_context::use_current();
-        create_task(ApplicationData::Current->LocalFolder->CreateFileAsync(
-            L"horizon-profile-tile.png", CreationCollisionOption::ReplaceExisting)).then([image](StorageFile^ file) {
-                return create_task(file->OpenAsync(FileAccessMode::ReadWrite)).then([image](IRandomAccessStream^ stream) {
-                    return create_task(BitmapEncoder::CreateAsync(BitmapEncoder::PngEncoderId, stream)).then([image, stream](BitmapEncoder^ encoder) {
+        horizon_mcp_preparation::setup([&]() { return create_task(ApplicationData::Current->LocalFolder->CreateFileAsync(
+            L"horizon-profile-tile.png", CreationCollisionOption::ReplaceExisting)).then(horizon_mcp_preparation::continuation<StorageFile^>([image](StorageFile^ file) {
+                return horizon_mcp_preparation::setup([=]() {return create_task(file->OpenAsync(FileAccessMode::ReadWrite)).then(horizon_mcp_preparation::continuation<IRandomAccessStream^>([image](IRandomAccessStream^ stream) {
+                    return horizon_mcp_preparation::setup([=]() {return create_task(BitmapEncoder::CreateAsync(BitmapEncoder::PngEncoderId, stream)).then(horizon_mcp_preparation::continuation<BitmapEncoder^>([image, stream](BitmapEncoder^ encoder) {
                         auto reader = DataReader::FromBuffer(image->PixelBuffer);
                         auto pixels = ref new Platform::Array<unsigned char>(reader->UnconsumedBufferLength);
                         reader->ReadBytes(pixels);
                         encoder->SetPixelData(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied,
                             image->PixelWidth, image->PixelHeight, 96.0, 96.0, pixels);
-                        return encoder->FlushAsync();
-                    });
-                });
-            }, context).then([generation](task<void> pending) {
+                        return horizon_mcp_preparation::setup([=]() {return create_task(encoder->FlushAsync());});
+                    }));});
+                }));});
+            }), context).then(horizon_mcp_preparation::continuation<task<void>>([generation](task<void> pending) {
                 try {
                     pending.get();
                     if (generation != skin_generation.load()) return;
                     tile_skin_available = true;
                     update_live_tile();
                 } catch (...) { tile_skin_available = false; update_live_tile(); }
-            }, context);
+            }), context); });
     } catch (...) { tile_skin_available = false; }
 }
 
 void clear_tile_skin() {
+    const auto preparation=horizon_mcp_preparation::capture();
+    horizon_mcp_preparation::Scope preparation_scope(preparation);
+    if (!horizon_mcp_preparation::allowed(preparation)) return;
     tile_skin_available = false;
     try {
         auto path = Platform::String::Concat(ApplicationData::Current->LocalFolder->Path,
@@ -1338,20 +1642,20 @@ void load_profile_skin(Platform::String^ value, unsigned generation) {
         auto client = ref new HttpClient(filter);
         auto stream = ref new InMemoryRandomAccessStream();
         auto context = task_continuation_context::use_current();
-        create_task(client->GetBufferAsync(ref new Uri(value))).then([stream, client](IBuffer^ bytes) {
+        horizon_mcp_preparation::setup([&]() { return create_task(client->GetBufferAsync(ref new Uri(value))).then(horizon_mcp_preparation::continuation<IBuffer^>([stream, client](IBuffer^ bytes) {
             if (!bytes || bytes->Length == 0 || bytes->Length > 1024 * 1024) throw ref new Platform::FailureException();
             auto writer = ref new DataWriter(stream); writer->WriteBuffer(bytes);
-            return create_task(writer->StoreAsync()).then([writer](unsigned) { writer->DetachStream(); });
-        }, context).then([stream]() {
+            return horizon_mcp_preparation::setup([=]() {return create_task(writer->StoreAsync()).then(horizon_mcp_preparation::continuation<unsigned>([writer](unsigned) { writer->DetachStream(); }));});
+        }), context).then(horizon_mcp_preparation::continuation_void([stream]() {
             stream->Seek(0);
-            return create_task(BitmapDecoder::CreateAsync(stream));
-        }, context).then([](BitmapDecoder^ decoder) {
+            return horizon_mcp_preparation::setup([=]() {return create_task(BitmapDecoder::CreateAsync(stream));});
+        }), context).then(horizon_mcp_preparation::continuation<BitmapDecoder^>([](BitmapDecoder^ decoder) {
             if (decoder->PixelWidth != 64 || (decoder->PixelHeight != 32 && decoder->PixelHeight != 64))
                 throw ref new Platform::FailureException();
             auto transform = ref new BitmapTransform();
-            return create_task(decoder->GetPixelDataAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied,
-                transform, ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage));
-        }, context).then([generation](task<PixelDataProvider^> pending) {
+            return horizon_mcp_preparation::setup([=]() {return create_task(decoder->GetPixelDataAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied,
+                transform, ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage));});
+        }), context).then(horizon_mcp_preparation::continuation<task<PixelDataProvider^>>([generation](task<PixelDataProvider^> pending) {
             try {
                 auto pixels = pending.get()->DetachPixelData();
                 if (generation != skin_generation.load() || !pixels || pixels->Length < 64 * 32 * 4) return;
@@ -1375,7 +1679,7 @@ void load_profile_skin(Platform::String^ value, unsigned generation) {
                 persist_tile_skin(image, generation);
                 if (prompt_kind == 0) refresh();
             } catch (...) { /* Keep the fallback icon when skin loading fails. */ }
-        }, context);
+        }), context); });
     } catch (...) { /* The account remains usable without its skin. */ }
 }
 
@@ -1531,10 +1835,10 @@ bool handle_swapped_gamepad_key(Windows::System::VirtualKey key, bool down, bool
 // strand focus in the navigation rail.
 void focus_new_controller_page() {
     if (!controller_is_last_input || !dispatcher) return;
-    dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() {
+    dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([]() {
         if (!controller_is_last_input || !content || prompt_kind != 0) return;
         focus_controller_page();
-    }));
+    })));
 }
 
 void start_controller_navigation() {
@@ -1726,21 +2030,21 @@ void show_telemetry_delete_confirmation() {
     confirm->Content = text(L"Horizon will clear queued reports on this device and request deletion of reports already sent to each service. If a service cannot be reached, you can retry later.", 14);
     confirm->PrimaryButtonText = L"Delete data";
     confirm->SecondaryButtonText = L"Cancel";
-    create_task(confirm->ShowAsync()).then([game_path](ContentDialogResult result) {
+    horizon_mcp_preparation::setup([&]() { return create_task(confirm->ShowAsync()).then(horizon_mcp_preparation::continuation<ContentDialogResult>([game_path](ContentDialogResult result) {
         if (result != ContentDialogResult::Primary) return;
-        ThreadPool::RunAsync(ref new WorkItemHandler([game_path](IAsyncAction^) {
+        ThreadPool::RunAsync(ref new WorkItemHandler(horizon_mcp_preparation::work<IAsyncAction^>([game_path](IAsyncAction^) {
             const int32_t result = horizon_uwp_telemetry_delete(
                 reinterpret_cast<const uint16_t*>(game_path->Data()), game_path->Length());
             if (!dispatcher) return;
-            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([result]() {
+            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([result]() {
                 show_message(L"Data collection", result == 0
                     ? L"Local reports were cleared and both services confirmed deletion."
                     : result == 1
                         ? L"Local reports were cleared. A service could not confirm deletion; choose Delete my telemetry data again to retry."
                         : L"Horizon could not clear the local telemetry queue.");
-            }));
-        }));
-    });
+            })));
+        })));
+    })); });
 #else
     show_message(L"Data collection", L"Telemetry deletion is unavailable in the UI probe.");
 #endif
@@ -1842,11 +2146,11 @@ void show_bug_report_log_preview(const std::shared_ptr<BugReportDraft>& draft) {
     dialog->Content = body;
     dialog->PrimaryButtonText = draft->log_available ? L"I have reviewed this log" : L"Continue without a log";
     dialog->CloseButtonText = L"Back to report";
-    create_task(dialog->ShowAsync()).then(
-        [draft](ContentDialogResult result) {
+    horizon_mcp_preparation::setup([&]() { return create_task(dialog->ShowAsync()).then(
+        horizon_mcp_preparation::continuation<ContentDialogResult>([draft](ContentDialogResult result) {
             draft->previewed = result == ContentDialogResult::Primary;
             show_bug_report_dialog(draft);
-        }, task_continuation_context::use_current());
+        }), task_continuation_context::use_current()); });
 }
 
 void show_bug_report_dialog(const std::shared_ptr<BugReportDraft>& draft) {
@@ -1883,8 +2187,8 @@ void show_bug_report_dialog(const std::shared_ptr<BugReportDraft>& draft) {
     dialog->Content = body;
     dialog->PrimaryButtonText = L"Submit report";
     dialog->SecondaryButtonText = L"Cancel";
-    create_task(dialog->ShowAsync()).then(
-        [draft, report, attach](ContentDialogResult result) {
+    horizon_mcp_preparation::setup([&]() { return create_task(dialog->ShowAsync()).then(
+        horizon_mcp_preparation::continuation<ContentDialogResult>([draft, report, attach](ContentDialogResult result) {
             if (draft->opening_preview) {
                 draft->opening_preview = false;
                 show_bug_report_log_preview(draft);
@@ -1936,7 +2240,7 @@ void show_bug_report_dialog(const std::shared_ptr<BugReportDraft>& draft) {
             if (declined != 0 || failed != 0)
                 result_text = Platform::String::Concat(result_text, L" A selected service could not queue its copy. The successful queue remains saved on this device.");
             show_message(L"Report queued", result_text);
-        }, task_continuation_context::use_current());
+        }), task_continuation_context::use_current()); });
 }
 
 void show_bug_report_consent_required() {
@@ -1945,9 +2249,9 @@ void show_bug_report_consent_required() {
     dialog->Content = text(L"Bug reports are not enabled for either service. Choose Bug reports for the official Horizon service or the MCHorizonUWP service before submitting. Your choices remain independent.", 14);
     dialog->PrimaryButtonText = L"Manage telemetry settings";
     dialog->CloseButtonText = L"Cancel";
-    create_task(dialog->ShowAsync()).then([](ContentDialogResult result) {
+    horizon_mcp_preparation::setup([&]() { return create_task(dialog->ShowAsync()).then(horizon_mcp_preparation::continuation<ContentDialogResult>([](ContentDialogResult result) {
         if (result == ContentDialogResult::Primary) show_telemetry_settings();
-    }, task_continuation_context::use_current());
+    }), task_continuation_context::use_current()); });
 }
 
 void show_bug_report() {
@@ -1968,6 +2272,9 @@ void show_bug_report() {
 #endif
 
 void show_prompt_dialog(Platform::String^ message, Platform::String^ accounts, unsigned kind, unsigned generation) {
+    const auto preparation=horizon_mcp_preparation::capture();
+    horizon_mcp_preparation::Scope preparation_scope(preparation);
+    if (!horizon_mcp_preparation::allowed(preparation)) return;
     if (profile_flyout && profile_flyout_open) profile_flyout->Hide();
     auto dialog = ref new ContentDialog();
     dialog->Title = kind == 9 ? L"Data collection" : (kind == 1 || kind == 5) ? L"Account Management" : kind == 8 ? L"Add an account" :
@@ -1979,11 +2286,16 @@ void show_prompt_dialog(Platform::String^ message, Platform::String^ accounts, u
     }
     auto body = ref new StackPanel();
     body->Children->Append(text(message, 16));
-    auto add_action = [dialog, body, generation](const wchar_t* label, int value) {
+    auto add_action = [dialog, body, generation, preparation](const wchar_t* label, int value) {
         auto action = ref new Button(); action->Content = ref new Platform::String(label);
         action->HorizontalAlignment = HorizontalAlignment::Stretch;
         action->Margin = Thickness(0, 0, 0, 10);
-        action->Click += ref new RoutedEventHandler([dialog, value, generation](Platform::Object^, RoutedEventArgs^) {
+        const auto weak = Platform::WeakReference(dialog);
+        action->Click += ref new RoutedEventHandler([weak, value, generation, preparation](Platform::Object^, RoutedEventArgs^) {
+            horizon_mcp_preparation::Scope scope(preparation);
+            if (!horizon_mcp_preparation::allowed(preparation)) return;
+            auto dialog = weak.Resolve<ContentDialog>();
+            if (!dialog) return;
             if (generation != prompt_generation.load()) return;
             if (offline_name_box && value == 1) {
                 auto name = offline_name_box->Text;
@@ -2010,15 +2322,24 @@ void show_prompt_dialog(Platform::String^ message, Platform::String^ accounts, u
     case 5: {
         std::wstring labels = accounts ? accounts->Data() : L"";
         size_t start = 0; int index = 0;
+#ifdef HORIZON_UWP_MCP
+        mcp_account_options.clear();
+#endif
         while (start < labels.size() && index < 16) {
             const auto end = labels.find(L'\n', start);
             auto label = labels.substr(start, end == std::wstring::npos ? end : end - start);
             const auto separator = label.find(L'\t');
             if (separator != std::wstring::npos) label.replace(separator, 1, L" \u2014 ");
+#ifdef HORIZON_UWP_MCP
+            mcp_account_options.push_back(label);
+#endif
             add_action(label.c_str(), 100 + index++);
             if (end == std::wstring::npos) break;
             start = end + 1;
         }
+#ifdef HORIZON_UWP_MCP
+        mcp_account_option_count = static_cast<unsigned>(index);
+#endif
         break;
     }
     case 6: add_action(L"Continue", 1); break;
@@ -2052,11 +2373,12 @@ void show_prompt_dialog(Platform::String^ message, Platform::String^ accounts, u
     if (kind != 9) dialog_result = kind == 3 ? 1 : -1;
     active_dialog = dialog;
     dialog->Closed += ref new TypedEventHandler<ContentDialog^, ContentDialogClosedEventArgs^>(
-        [generation, kind](ContentDialog^, ContentDialogClosedEventArgs^) {
+        [generation, kind, preparation](ContentDialog^, ContentDialogClosedEventArgs^) {
+            horizon_mcp_preparation::Scope scope(preparation);
             const int result = dialog_result;
             active_dialog = nullptr;
             offline_name_box = nullptr;
-            if (generation == prompt_generation.load() && prompt_kind == kind) {
+            if (horizon_mcp_preparation::allowed(preparation) && generation == prompt_generation.load() && prompt_kind == kind) {
                 prompt_kind = 0;
                 refresh();
             }
@@ -2130,7 +2452,7 @@ std::wstring windows_version_label() {
 }
 void open_web_link(const std::wstring& address) {
     try {
-        create_task(Windows::System::Launcher::LaunchUriAsync(ref new Uri(ref new Platform::String(address.c_str()))));
+        horizon_mcp_preparation::setup([&]() { return create_task(Windows::System::Launcher::LaunchUriAsync(ref new Uri(ref new Platform::String(address.c_str())))); });
     } catch (...) {}
 }
 std::wstring upstream_release_url() {
@@ -2234,7 +2556,7 @@ void show_server_dialog(bool direct_connect) {
     dialog->CloseButtonText = L"Cancel";
     auto operation = dialog->ShowAsync();
     auto context = task_continuation_context::use_current();
-    create_task(operation).then([direct_connect, name, address](ContentDialogResult result) {
+    horizon_mcp_preparation::setup([&]() { return create_task(operation).then(horizon_mcp_preparation::continuation<ContentDialogResult>([direct_connect, name, address](ContentDialogResult result) {
         if (result != ContentDialogResult::Primary) return;
         std::wstring server_name(name->Text->Data(), name->Text->Length());
         std::wstring server_address(address->Text->Data(), address->Text->Length());
@@ -2272,23 +2594,23 @@ void show_server_dialog(bool direct_connect) {
         load_server_entries();
         update_live_tile();
         refresh();
-    }, context);
+    }), context); });
 }
 
 void import_content(unsigned kind) {
     try {
         auto context = task_continuation_context::use_current();
-        create_task(ApplicationData::Current->LocalFolder->CreateFolderAsync(L"game", CreationCollisionOption::OpenIfExists))
-            .then([kind](StorageFolder^ game) {
-                return game->CreateFolderAsync(kind == 1 ? L"horizon-mods" : L"resourcepacks", CreationCollisionOption::OpenIfExists);
-            }, context).then([kind](task<StorageFolder^> result) {
+        horizon_mcp_preparation::setup([&]() { return create_task(ApplicationData::Current->LocalFolder->CreateFolderAsync(L"game", CreationCollisionOption::OpenIfExists))
+            .then(horizon_mcp_preparation::continuation<StorageFolder^>([kind](StorageFolder^ game) {
+                return horizon_mcp_preparation::setup([=]() {return create_task(game->CreateFolderAsync(kind == 1 ? L"horizon-mods" : L"resourcepacks", CreationCollisionOption::OpenIfExists));});
+            }), context).then(horizon_mcp_preparation::continuation<task<StorageFolder^>>([kind](task<StorageFolder^> result) {
                 try {
                     auto folder = result.get();
                     auto path = folder->Path;
                     if (horizon_uwp_pick_files(path->Data(), path->Length(), kind) != 0)
                         show_message(L"Import content", L"The file picker could not be opened.");
                 } catch (...) { show_message(L"Import content", L"The content folder could not be opened."); }
-            }, context);
+            }), context); });
     } catch (...) { show_message(L"Import content", L"The content folder could not be opened."); }
 }
 
@@ -2331,9 +2653,9 @@ void count_content(Platform::String^ name, TextBlock^ output) {
         auto base = ApplicationData::Current->LocalFolder->Path;
         auto path = Platform::String::Concat(Platform::String::Concat(base, L"\\game\\"), name);
         auto context = task_continuation_context::use_current();
-        create_task(StorageFolder::GetFolderFromPathAsync(path)).then([](StorageFolder^ folder) {
-            return folder->GetItemsAsync();
-        }, context).then([output, path](task<Windows::Foundation::Collections::IVectorView<IStorageItem^>^> pending) {
+        horizon_mcp_preparation::setup([&]() { return create_task(StorageFolder::GetFolderFromPathAsync(path)).then(horizon_mcp_preparation::continuation<StorageFolder^>([](StorageFolder^ folder) {
+            return horizon_mcp_preparation::setup([=]() {return create_task(folder->GetItemsAsync());});
+        }), context).then(horizon_mcp_preparation::continuation<task<Windows::Foundation::Collections::IVectorView<IStorageItem^>^>>([output, path](task<Windows::Foundation::Collections::IVectorView<IStorageItem^>^> pending) {
             try {
                 const auto count = pending.get()->Size;
                 const auto bytes = directory_bytes(std::wstring(path->Data(), path->Length()));
@@ -2341,7 +2663,7 @@ void count_content(Platform::String^ name, TextBlock^ output) {
                 swprintf_s(value, L"%u item%s · %s", count, count == 1 ? L"" : L"s", format_bytes(bytes).c_str());
                 output->Text = ref new Platform::String(value);
             } catch (...) { output->Text = L"No items yet or folder unavailable."; }
-        }, context);
+        }), context); });
     } catch (...) { output->Text = L"Storage information is unavailable."; }
 }
 Button^ action_button(Platform::String^ label, RoutedEventHandler^ handler);
@@ -2351,7 +2673,7 @@ void refresh_save_list(StackPanel^ output) {
     output->Children->Append(text(L"Calculating save sizes…", 14));
     auto local = ApplicationData::Current->LocalFolder->Path;
     auto root = Platform::String::Concat(Platform::String::Concat(local, L"\\game\\"), L"saves");
-    ThreadPool::RunAsync(ref new WorkItemHandler([output, root, local](IAsyncAction^) {
+    ThreadPool::RunAsync(ref new WorkItemHandler(horizon_mcp_preparation::work<IAsyncAction^>([output, root, local](IAsyncAction^) {
         struct SaveInfo { std::wstring name; std::wstring path; std::uint64_t bytes; };
         std::vector<SaveInfo> saves;
         const std::wstring save_root(root->Data(), root->Length());
@@ -2370,19 +2692,19 @@ void refresh_save_list(StackPanel^ output) {
             FindClose(find);
         }
         try {
-            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([output, saves, total, local]() {
+            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([output, saves, total, local]() {
                 output->Children->Clear();
                 output->Children->Append(action_button(L"Import save", ref new RoutedEventHandler([](Platform::Object^, RoutedEventArgs^) {
                     auto local = ApplicationData::Current->LocalFolder->Path;
-                    create_task(ApplicationData::Current->LocalFolder->CreateFolderAsync(L"game", CreationCollisionOption::OpenIfExists)).then([](StorageFolder^ game) {
-                        return game->CreateFolderAsync(L"saves", CreationCollisionOption::OpenIfExists);
-                    }).then([](task<StorageFolder^> pending) {
+                    horizon_mcp_preparation::setup([&]() { return create_task(ApplicationData::Current->LocalFolder->CreateFolderAsync(L"game", CreationCollisionOption::OpenIfExists)).then(horizon_mcp_preparation::continuation<StorageFolder^>([](StorageFolder^ game) {
+                        return horizon_mcp_preparation::setup([=]() {return create_task(game->CreateFolderAsync(L"saves", CreationCollisionOption::OpenIfExists));});
+                    })).then(horizon_mcp_preparation::continuation<task<StorageFolder^>>([](task<StorageFolder^> pending) {
                         try {
                             auto saves = pending.get(); auto path = saves->Path;
                             if (horizon_uwp_pick_save_folder(path->Data(), path->Length(), 1) != 0)
                                 show_message(L"Import save", L"The save folder picker could not be opened.");
                         } catch (...) { show_message(L"Import save", L"The app's saves folder could not be opened."); }
-                    });
+                    })); });
                 })));
                 if (saves.empty()) output->Children->Append(text(L"No worlds yet.", 14));
                 for (const auto& save : saves) {
@@ -2441,12 +2763,12 @@ void refresh_save_list(StackPanel^ output) {
                     output->Children->Append(row);
                 }
                 output->Children->Append(text(ref new Platform::String((L"Total saves: " + format_bytes(total)).c_str()), 14));
-            }));
+            })));
         } catch (...) {}
-    }));
+    })));
 }
 
-bool clear_directory_contents(const std::wstring& root, unsigned depth = 0) {
+bool clear_directory_contents(const std::wstring& root, const std::wstring& retained_lease, unsigned depth = 0) {
     if (depth > 64) return false;
     std::wstring pattern = root;
     if (!pattern.empty() && pattern.back() != L'\\') pattern.push_back(L'\\');
@@ -2460,11 +2782,18 @@ bool clear_directory_contents(const std::wstring& root, unsigned depth = 0) {
         std::wstring child = root;
         if (!child.empty() && child.back() != L'\\') child.push_back(L'\\');
         child += entry.cFileName;
+        // The MCP authority lease remains exclusively held until process exit.
+        // It contains no credentials, and retaining it avoids opening a second
+        // authority while an explicit data reset is still in progress.
+        if (!retained_lease.empty() && _wcsicmp(child.c_str(), retained_lease.c_str()) == 0) continue;
         const bool directory = (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         const bool link = (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
         if (directory && !link) {
-            success = clear_directory_contents(child, depth + 1) && success;
-            success = (RemoveDirectoryW(child.c_str()) != 0) && success;
+            success = clear_directory_contents(child, retained_lease, depth + 1) && success;
+            const auto separator = retained_lease.find_last_of(L"\\/");
+            const auto lease_parent = separator == std::wstring::npos ? std::wstring() : retained_lease.substr(0, separator);
+            if (lease_parent.empty() || _wcsicmp(child.c_str(), lease_parent.c_str()) != 0)
+                success = (RemoveDirectoryW(child.c_str()) != 0) && success;
         } else if (directory) {
             success = (RemoveDirectoryW(child.c_str()) != 0) && success;
         } else {
@@ -2476,8 +2805,79 @@ bool clear_directory_contents(const std::wstring& root, unsigned depth = 0) {
     return success;
 }
 
+#ifdef HORIZON_UWP_MCP
+void disable_preparation_controls(DependencyObject^ root) {
+    if (!root) return;
+    if (auto element=dynamic_cast<UIElement^>(root)) element->IsHitTestVisible=false;
+    if (auto control=dynamic_cast<Control^>(root)) control->IsEnabled=false;
+    const auto count=VisualTreeHelper::GetChildrenCount(root);
+    for(int index=0;index<count;++index) disable_preparation_controls(VisualTreeHelper::GetChild(root,index));
+}
+std::shared_ptr<std::atomic<bool>> cancel_preparation_ui() {
+    if (!dispatcher) return {};
+    auto completed=std::make_shared<std::atomic<bool>>(false);
+    try {
+        // Exclusive control callback: it must not capture a read lease and
+        // deadlock its own drain. All earlier synchronous UI work ends first.
+        dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([completed]() {
+            try {
+                disable_preparation_controls(launcher_content);
+                if (navigation) navigation->IsEnabled=false;
+                auto retired=[&]{std::lock_guard<std::mutex> guard(prompt_choice_mutex);++prompt_generation;choice.store(-1);return mcp_play_handoff.clear();}();
+                ++skin_generation;
+                if (active_dialog) {dialog_result=-1;active_dialog->Hide();}
+                completed->store(true,std::memory_order_release);
+            } catch (...) {horizon_uwp_mcp_preparation_fail();}
+        }));
+    } catch (...) {return {};}
+    return completed;
+}
+void finish_destructive_process(std::shared_ptr<void> intent_owner) {
+    if (!dispatcher) return;
+    try {
+        dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([intent_owner]() {
+#if !defined(_M_ARM)
+            try {
+                auto restart=CoreApplication::RequestRestartAsync(L"");
+                restart->Completed=ref new AsyncOperationCompletedHandler<AppRestartFailureReason>(
+                    [intent_owner](IAsyncOperation<AppRestartFailureReason>^ result,Windows::Foundation::AsyncStatus status) {
+                        try {if(status==Windows::Foundation::AsyncStatus::Completed && result->GetResults()==AppRestartFailureReason::RestartPending)return;}catch(...){}
+                        CoreApplication::Exit();
+                    });
+                return;
+            } catch (...) {}
+#endif
+            CoreApplication::Exit();
+        }));
+    } catch (...) {horizon_uwp_trace_shell_event("MCP configuration committed; restart the app to resume");}
+}
+#endif
+
 bool reset_owned_data() {
     try {
+        std::shared_ptr<void> intent_owner;
+#ifdef HORIZON_UWP_MCP
+        McpDestructive destructive;
+        if (!destructive.begin()) return false;
+        // Reset removes the whole vault resource. Quiesce authenticated
+        // requests and invalidate their queued actions before deleting it.
+        mcp_closed.store(true);
+        mcp_desired.store(false);
+        horizon_uwp_mcp_close_fast();
+        {
+            std::lock_guard<std::mutex> guard(mcp_lifecycle_mutex);
+            if (!stop_mcp_on_worker() || !destructive.wait()) return false;
+        }
+        destructive.owner->result.store(-1);
+        intent_owner=destructive.owner;
+#endif
+        // No reset-side persistent effect is allowed in the confirmation
+        // continuation. This worker reaches these only after exclusive ready.
+        tile_generation.fetch_add(1);
+        try {
+            auto updater=TileUpdateManager::CreateTileUpdaterForApplication();
+            updater->EnableNotificationQueue(false);updater->Clear();
+        } catch (...) { /* Optional tile cleanup does not block owned-data reset. */ }
         auto vault = ref new PasswordVault();
         try {
             auto entries = vault->FindAllByResource(L"dev.playhorizon.uwp.accounts");
@@ -2486,17 +2886,29 @@ bool reset_owned_data() {
             if (error->HResult != HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) return false;
         }
         auto app = ApplicationData::Current;
+        std::wstring retained_lease;
+#ifdef HORIZON_UWP_MCP
+        if (horizon_auth_state_lease_held()) {
+            auto local_folder = app->LocalFolder->Path;
+            retained_lease.assign(local_folder->Data(), local_folder->Length());
+            retained_lease += L"\\mcp-security\\authority.lease";
+        }
+#endif
         const std::wstring roots[] = {
             std::wstring(app->LocalFolder->Path->Data()),
             std::wstring(app->RoamingFolder->Path->Data()),
             std::wstring(app->LocalCacheFolder->Path->Data()),
             std::wstring(app->TemporaryFolder->Path->Data()),
         };
-        for (const auto& root : roots) if (!clear_directory_contents(root)) return false;
+        for (const auto& root : roots) if (!clear_directory_contents(root, retained_lease)) return false;
         try {
-            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() {
+            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([intent_owner]() {
+                live_tile_options = 0;
                 ApplicationData::Current->LocalSettings->Values->Clear();
                 ApplicationData::Current->RoamingSettings->Values->Clear();
+#ifdef HORIZON_UWP_MCP
+                if(intent_owner) std::static_pointer_cast<McpDestructiveOwner>(intent_owner)->result.store(1);
+#endif
                 CoreApplication::Exit();
             }));
         } catch (...) { return false; }
@@ -2513,9 +2925,6 @@ void confirm_reset_data() {
     auto result = dialog->ShowAsync();
     result->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<ContentDialogResult>([](IAsyncOperation<ContentDialogResult>^ pending, Windows::Foundation::AsyncStatus status) {
         if (status != Windows::Foundation::AsyncStatus::Completed || pending->GetResults() != ContentDialogResult::Primary) return;
-        live_tile_options = 0;
-        ApplicationData::Current->LocalSettings->Values->Insert(L"live-tile-options", PropertyValue::CreateUInt32(0));
-        update_live_tile();
         ThreadPool::RunAsync(ref new WorkItemHandler([](IAsyncAction^) {
             if (!reset_owned_data()) {
                 try { dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() {
@@ -2532,7 +2941,7 @@ void refresh_app_storage(TextBlock^ output) {
     auto cache = ApplicationData::Current->LocalCacheFolder->Path;
     auto temporary = ApplicationData::Current->TemporaryFolder->Path;
     auto installed = Windows::ApplicationModel::Package::Current->InstalledLocation->Path;
-    ThreadPool::RunAsync(ref new WorkItemHandler([output, local, roaming, cache, temporary, installed](IAsyncAction^) {
+    ThreadPool::RunAsync(ref new WorkItemHandler(horizon_mcp_preparation::work<IAsyncAction^>([output, local, roaming, cache, temporary, installed](IAsyncAction^) {
         std::uint64_t framework = 0;
         try {
             auto dependencies = Windows::ApplicationModel::Package::Current->Dependencies;
@@ -2553,9 +2962,9 @@ void refresh_app_storage(TextBlock^ output) {
         const auto client_package = directory_bytes(std::wstring(installed->Data()));
         const auto combined = app_data + client_package + framework;
         std::wstring result = L"App data (local, roaming, cache and temporary): " + format_bytes(app_data) + L"\nInstalled Horizon client: " + format_bytes(client_package) + L"  ·  Shared Horizon assets: " + format_bytes(framework) + L"\nCombined app data and installed packages: " + format_bytes(combined) + L"\nSecure account entries are stored by Windows and are not included in file-size totals.";
-        try { dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([output, result]() { output->Text = ref new Platform::String(result.c_str()); })); }
+        try { dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([output, result]() { output->Text = ref new Platform::String(result.c_str()); }))); }
         catch (...) {}
-    }));
+    })));
 }
 Button^ action_button(Platform::String^ label, RoutedEventHandler^ handler) {
     auto result = ref new Button();
@@ -2695,7 +3104,15 @@ Border^ narrator_card() {
 }
 
 void refresh() {
+    const auto preparation=horizon_mcp_preparation::capture();
+    horizon_mcp_preparation::Scope preparation_scope(preparation);
+    if (!horizon_mcp_preparation::allowed(preparation)) return;
     if (!content) return;
+#ifdef HORIZON_UWP_MCP
+    mcp_home_renderer_status = nullptr;
+    mcp_home_start_button = nullptr;
+    TextBlock^ home_renderer_status = nullptr;
+#endif
 #ifndef HORIZON_UWP_SHELL_PROBE
     read_controller_face_swap();
 #endif
@@ -2725,7 +3142,7 @@ void refresh() {
             selected_appearance = static_cast<AppAppearance>(themes->SelectedIndex);
             ApplicationData::Current->LocalSettings->Values->Insert(L"pregame-theme", PropertyValue::CreateInt32(themes->SelectedIndex));
             apply_theme();
-            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
+            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([]() { refresh(); })));
         });
         appearance_card->Children->Append(themes);
         if ((resolved_appearance(selected_appearance) == AppAppearance::Windows11SunValley) !=
@@ -2859,12 +3276,12 @@ void refresh() {
                     return;
                 }
                 auto context = task_continuation_context::use_current();
-                create_task(ApplicationData::Current->LocalFolder->CreateFolderAsync(L"game", CreationCollisionOption::OpenIfExists))
-                    .then([](StorageFolder^ game) { return game->CreateFolderAsync(L"benchmarks", CreationCollisionOption::OpenIfExists); }, context)
-                    .then([](task<StorageFolder^> result) {
+                horizon_mcp_preparation::setup([&]() { return create_task(ApplicationData::Current->LocalFolder->CreateFolderAsync(L"game", CreationCollisionOption::OpenIfExists))
+                    .then(horizon_mcp_preparation::continuation<StorageFolder^>([](StorageFolder^ game) { return horizon_mcp_preparation::setup([=]() {return create_task(game->CreateFolderAsync(L"benchmarks", CreationCollisionOption::OpenIfExists));}); }), context)
+                    .then(horizon_mcp_preparation::continuation<task<StorageFolder^>>([](task<StorageFolder^> result) {
                         try { Windows::System::Launcher::LaunchFolderAsync(result.get()); }
                         catch (Platform::Exception^) { show_message(L"Benchmark reports", L"Could not open the benchmark reports folder."); }
-                    }, context);
+                    }), context); });
             } catch (Platform::Exception^) { show_message(L"Benchmark reports", L"Could not open the benchmark reports folder."); }
         }));
         benchmark_card->Children->Append(reports_button);
@@ -3163,10 +3580,14 @@ void refresh() {
             updates->Children->Append(text(update_notice_text, 14));
             panel->Children->Append(card(updates));
         }
-        panel->Children->Append(text(renderer_known
+        auto renderer_status = text(renderer_known
             ? (renderer_available ? Platform::String::Concat(renderer_label(selected_renderer.load()), L" is ready.")
                 : (renderer_failure ? renderer_failure : L"No compatible renderer was detected."))
-            : L"Checking graphics support…", 14));
+            : L"Checking graphics support…", 14);
+        panel->Children->Append(renderer_status);
+#ifdef HORIZON_UWP_MCP
+        home_renderer_status = renderer_status;
+#endif
         panel->Children->Append(profile_card());
     }
     auto scroll = ref new ScrollViewer();
@@ -3194,10 +3615,414 @@ void refresh() {
         commands->PrimaryCommands->Append(start);
         Grid::SetRow(commands, 1); root->Children->Append(commands);
         content->Content = root;
+#ifdef HORIZON_UWP_MCP
+        mcp_home_renderer_status = home_renderer_status;
+        mcp_home_start_button = start;
+#endif
     } else content->Content = scroll;
 }
 
+#ifdef HORIZON_UWP_MCP
+McpLauncherJobs mcp_launcher_jobs;
+McpScopedLauncherJobs mcp_scoped_launcher_jobs;
+// Worker-only lazy construction: the default-disabled pilot adds no startup
+// allocation or destructor to the existing launcher paths.
+McpScopedPlayJobs& mcp_scoped_play_jobs(){static McpScopedPlayJobs jobs;return jobs;}
+void mcp_launcher_set_authority(bool enabled) {
+    if (enabled) mcp_launcher_jobs.activate();
+    else mcp_launcher_jobs.invalidate(GetTickCount64());
 }
+bool mcp_launcher_try_close() { return mcp_launcher_jobs.try_invalidate(GetTickCount64()); }
+
+std::string mcp_launcher_reply(const wchar_t* status, const wchar_t* detail, bool include_snapshot = false, bool scoped = false) {
+    auto result = ref new JsonObject();
+    result->SetNamedValue(L"status", JsonValue::CreateStringValue(ref new Platform::String(status)));
+    result->SetNamedValue(L"detail", JsonValue::CreateStringValue(ref new Platform::String(detail)));
+    if (include_snapshot) {
+        result->SetNamedValue(L"prompt", JsonValue::CreateNumberValue(prompt_kind));
+        result->SetNamedValue(L"prompt_generation", JsonValue::CreateNumberValue(displayed_generation));
+        result->SetNamedValue(L"choice", JsonValue::CreateNumberValue(choice.load()));
+        if (!scoped) {
+            result->SetNamedValue(L"profile", JsonValue::CreateStringValue(profile ? profile : ref new Platform::String(L"")));
+            result->SetNamedValue(L"profile_kind", JsonValue::CreateNumberValue(profile_kind));
+            result->SetNamedValue(L"account_options", JsonValue::CreateNumberValue(prompt_kind == 5 ? mcp_account_option_count : 0));
+            auto accounts = ref new JsonArray();
+            if (prompt_kind == 5) for (const auto& label : mcp_account_options)
+                accounts->Append(JsonValue::CreateStringValue(ref new Platform::String(label.c_str())));
+            result->SetNamedValue(L"accounts", accounts);
+        }
+        result->SetNamedValue(L"renderer_known", JsonValue::CreateBooleanValue(renderer_known));
+        result->SetNamedValue(L"renderer_available", JsonValue::CreateBooleanValue(renderer_available));
+        result->SetNamedValue(L"renderer", JsonValue::CreateNumberValue(selected_renderer.load()));
+        auto renderers = ref new JsonArray();
+        for (unsigned i = 0; i < kRendererCount; ++i) renderers->Append(JsonValue::CreateBooleanValue(renderer_availability[i]));
+        result->SetNamedValue(L"renderer_options", renderers);
+        result->SetNamedValue(L"game_view_active", JsonValue::CreateBooleanValue(game_view_active));
+        result->SetNamedValue(L"game_frame_visible", JsonValue::CreateBooleanValue(game_frame_visible));
+        const wchar_t* selected = show_settings ? L"settings" : show_servers ? L"servers" : show_saves ? L"saves" : show_logs ? L"logs" : show_news ? L"news" : L"home";
+        result->SetNamedValue(L"page", JsonValue::CreateStringValue(ref new Platform::String(selected)));
+    }
+    auto json = result->Stringify();
+    return encode_utf8(std::wstring(json->Data(), json->Length()));
+}
+
+bool mcp_valid_saved_world_name(const std::wstring& name) {
+    if (name.empty() || name.size() > 255 || name == L"." || name == L".." ||
+        name.back() == L'.' || name.back() == L' ') return false;
+    for (auto ch : name)
+        if (ch < 0x20 || ch == 0x7f || ch == L'\\' || ch == L'/' || ch == L':' ||
+            ch == L'*' || ch == L'?' || ch == L'"' || ch == L'<' || ch == L'>' || ch == L'|') return false;
+    return true;
+}
+
+std::string mcp_launcher_destinations() {
+    auto result = ref new JsonObject();
+    auto worlds = ref new JsonArray(); auto servers = ref new JsonArray();
+    auto local = ApplicationData::Current->LocalFolder->Path;
+    const std::wstring root = std::wstring(local->Data(), local->Length()) + L"\\game\\saves";
+    WIN32_FIND_DATAW entry{};
+    HANDLE find = FindFirstFileW((root + L"\\*").c_str(), &entry);
+    bool truncated = false;
+    if (find != INVALID_HANDLE_VALUE) {
+        unsigned scanned = 0;
+        do {
+            ++scanned;
+            const std::wstring name(entry.cFileName);
+            if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                !(entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                mcp_valid_saved_world_name(name) && encode_utf8(name).size() <= 128)
+                worlds->Append(JsonValue::CreateStringValue(ref new Platform::String(name.c_str())));
+            if (worlds->Size >= 32 || scanned >= 256) { truncated = true; break; }
+            if (!FindNextFileW(find, &entry)) {
+                if (GetLastError() != ERROR_NO_MORE_FILES) { FindClose(find); return mcp_launcher_reply(L"failed", L"Saved worlds could not be listed."); }
+                break;
+            }
+        } while (true);
+        FindClose(find);
+    } else if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND) {
+        return mcp_launcher_reply(L"failed", L"Saved worlds could not be listed.");
+    }
+    const size_t count = std::min<size_t>(server_entries.size(), 32);
+    for (size_t i = 0; i < count; ++i) {
+        auto item = ref new JsonObject();
+        item->SetNamedValue(L"name", JsonValue::CreateStringValue(ref new Platform::String(server_entries[i].name.c_str())));
+        item->SetNamedValue(L"address", JsonValue::CreateStringValue(ref new Platform::String(server_entries[i].address.c_str())));
+        item->SetNamedValue(L"selectable", JsonValue::CreateBooleanValue(encode_utf8(server_entries[i].address).size() <= 128));
+        servers->Append(item);
+    }
+    result->SetNamedValue(L"status", JsonValue::CreateStringValue(L"completed"));
+    result->SetNamedValue(L"detail", JsonValue::CreateStringValue(L"Saved launcher destinations listed."));
+    result->SetNamedValue(L"worlds", worlds);
+    result->SetNamedValue(L"worlds_truncated", JsonValue::CreateBooleanValue(truncated));
+    result->SetNamedValue(L"servers", servers);
+    result->SetNamedValue(L"servers_truncated", JsonValue::CreateBooleanValue(server_entries.size() > count));
+    auto json = result->Stringify();
+    return encode_utf8(std::wstring(json->Data(), json->Length()));
+}
+
+std::string mcp_launcher_execute(uint32_t command, const std::string& argument, bool scoped = false) {
+    if (horizon_uwp_mcp_scoped_mode() && !horizon_uwp_mcp_scoped_active()) return mcp_launcher_reply(L"unavailable", L"MCP lifecycle or No AI policy is closed.");
+    if (!page || !dispatcher) return mcp_launcher_reply(L"unavailable", L"Launcher is not ready.");
+    if (command == 1) return mcp_launcher_reply(L"completed", L"Launcher snapshot read.", true);
+    if (game_view_active) return mcp_launcher_reply(L"unavailable", L"The game view is active.");
+    if (command == 14) return mcp_launcher_destinations();
+    if (command == 2) {
+        if (prompt_kind != 0 || active_dialog) return mcp_launcher_reply(L"unavailable", L"A launcher dialog is active.");
+        if (argument != "home" && argument != "settings" && argument != "servers" && argument != "saves")
+            return mcp_launcher_reply(L"failed", L"Unknown launcher page.");
+        show_settings = argument == "settings"; show_servers = argument == "servers";
+        show_saves = argument == "saves"; show_logs = false; show_news = false;
+        if (navigation) {
+            if (show_settings) navigation->SelectedItem = navigation->SettingsItem;
+            else if (show_servers) navigation->SelectedItem = servers_navigation;
+            else if (show_saves) navigation->SelectedItem = saves_navigation;
+            else navigation->SelectedItem = home_navigation;
+        }
+        refresh(); return mcp_launcher_reply(L"completed", L"Launcher page opened.", true);
+    }
+    if (command == 3) {
+        if (prompt_kind != 0 || active_dialog || !renderer_known) return mcp_launcher_reply(L"unavailable", L"Renderer selection is not ready.");
+        // Other pages cache independent controls or launch deferred refresh
+        // work. Scoped effects are supported only on the installed home view.
+        if (scoped && (show_settings || show_servers || show_saves || show_logs || show_news ||
+            !mcp_home_renderer_status || !mcp_home_start_button || displayed_generation != prompt_generation.load()))
+            return mcp_launcher_reply(L"unavailable", L"Open the launcher home page before changing the renderer.");
+        if (argument.size() != 1 || argument[0] < '0' || argument[0] >= '0' + kRendererCount)
+            return mcp_launcher_reply(L"failed", L"Invalid renderer index.");
+        const auto id = static_cast<unsigned>(argument[0] - '0');
+        if (!renderer_availability[id]) return mcp_launcher_reply(L"unavailable", L"Renderer did not pass its device probe.");
+        if (scoped) {
+            auto status = mcp_home_renderer_status;
+            auto start = mcp_home_start_button;
+            auto home_current = [status, start]() {
+                return !game_view_active && prompt_kind == 0 && !active_dialog &&
+                    !show_settings && !show_servers && !show_saves && !show_logs && !show_news &&
+                    displayed_generation == prompt_generation.load() &&
+                    mcp_home_renderer_status == status && mcp_home_start_button == start;
+            };
+            const auto update = mcp_scoped_renderer_update(
+                [id]() { ApplicationData::Current->LocalSettings->Values->Insert(L"game-renderer", PropertyValue::CreateUInt32(id)); },
+                [id, &home_current]() {
+                    if (!home_current()) throw 1;
+                    selected_renderer.store(id, std::memory_order_release); renderer_available = true;
+                },
+                [id, status, start, &home_current]() {
+                    if (!home_current()) throw 1;
+                    status->Text = Platform::String::Concat(renderer_label(id), L" is ready.");
+                    if (!home_current()) throw 1;
+                    start->IsEnabled = true;
+                    if (!home_current()) throw 1;
+                });
+            if (update != McpScopedRendererUpdate::Completed)
+                return mcp_launcher_reply(L"failed", L"Renderer or home display may have changed; check the launcher.");
+            return mcp_launcher_reply(L"completed", L"Renderer selected and saved.", true, true);
+        }
+        ApplicationData::Current->LocalSettings->Values->Insert(L"game-renderer", PropertyValue::CreateUInt32(id));
+        selected_renderer.store(id, std::memory_order_release); renderer_available = true;
+        if (show_settings) refresh();
+        return mcp_launcher_reply(L"completed", L"Renderer selected and saved.", true, scoped);
+    }
+    if (command == 11 || command == 12 || command == 13) {
+        if (prompt_kind != 0 || active_dialog || !renderer_known || !renderer_available || displayed_generation != prompt_generation.load())
+            return mcp_launcher_reply(L"unavailable", L"The launcher is not ready to start a destination.");
+        if (argument.find('\0') != std::string::npos) return mcp_launcher_reply(L"failed", L"Invalid destination.");
+        auto decoded = decode(reinterpret_cast<const unsigned char*>(argument.data()), argument.size());
+        if (!decoded) return mcp_launcher_reply(L"failed", L"Invalid destination encoding.");
+        std::wstring value(decoded->Data(), decoded->Length());
+        if (command == 11) {
+            if (!mcp_valid_saved_world_name(value)) return mcp_launcher_reply(L"failed", L"Invalid saved world name.");
+            auto local = ApplicationData::Current->LocalFolder->Path;
+            const std::wstring path = std::wstring(local->Data(), local->Length()) + L"\\game\\saves\\" + value;
+            WIN32_FIND_DATAW info{}; HANDLE found = FindFirstFileW(path.c_str(), &info);
+            if (found == INVALID_HANDLE_VALUE) return mcp_launcher_reply(L"unavailable", L"Saved world not found.");
+            FindClose(found);
+            if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || value != info.cFileName)
+                return mcp_launcher_reply(L"unavailable", L"Saved world is not an eligible launcher save.");
+        } else {
+            if (!valid_server_address(value)) return mcp_launcher_reply(L"failed", L"Invalid server address.");
+            if (command == 12 && std::none_of(server_entries.begin(), server_entries.end(), [&value](const SavedServer& s) { return s.address == value; }))
+                return mcp_launcher_reply(L"unavailable", L"Saved server was not found in the launcher list.");
+        }
+        std::lock_guard<std::mutex> guard(prompt_choice_mutex);
+        if (displayed_generation != prompt_generation.load()) return mcp_launcher_reply(L"unavailable", L"The launcher prompt changed.");
+        const auto previous_world = quick_play_world; const auto previous_server = quick_connect_address; const auto previous_benchmark = quick_benchmark;
+        quick_play_world = command == 11 ? value : std::wstring();
+        quick_connect_address = command == 11 ? std::wstring() : value;
+        quick_benchmark = false;
+        int expected = 0;
+        if (!choice.compare_exchange_strong(expected, 1)) {
+            quick_play_world = previous_world; quick_connect_address = previous_server; quick_benchmark = previous_benchmark;
+            return mcp_launcher_reply(L"unavailable", L"The launcher choice has already been consumed.");
+        }
+        return mcp_launcher_reply(L"completed", command == 11 ? L"Saved-world Play choice submitted; world opening is not yet confirmed." : L"Server Play choice submitted; connection is not yet confirmed.", true);
+    }
+    if (command == 4 || command == 5) {
+        if (prompt_kind != 0 || active_dialog || displayed_generation != prompt_generation.load() ||
+            (command == 4 && (!renderer_known || !renderer_available)))
+            return mcp_launcher_reply(L"unavailable", L"The launcher is not accepting this choice.");
+        std::lock_guard<std::mutex> guard(prompt_choice_mutex);
+        if (displayed_generation != prompt_generation.load()) return mcp_launcher_reply(L"unavailable", L"The launcher prompt changed.");
+        int expected = 0;
+        if (!choice.compare_exchange_strong(expected, command == 4 ? 1 : 2))
+            return mcp_launcher_reply(L"unavailable", L"The launcher choice has already been consumed.");
+        return mcp_launcher_reply(L"completed", command == 4 ? L"Play choice submitted; game startup is not yet confirmed." : L"Account management choice submitted; dialog is not yet confirmed.", true);
+    }
+    if (!active_dialog || displayed_generation != prompt_generation.load())
+        return mcp_launcher_reply(L"unavailable", L"The expected account dialog is not active.");
+    int result = 0;
+    const auto previous_input = offline_input;
+    if (command == 6 && prompt_kind == 1) {
+        if (argument == "add") result = 1;
+        else if (argument == "choose") result = 2;
+    } else if (command == 7 && prompt_kind == 8 && argument.empty()) result = 2;
+    else if (command == 8 && prompt_kind == 5 && !argument.empty() && argument.size() <= 2) {
+        unsigned index = 0; bool valid = true;
+        for (auto c : argument) { if (c < '0' || c > '9') { valid = false; break; } index = index * 10 + c - '0'; }
+        if (valid && index < mcp_account_option_count) result = 100 + static_cast<int>(index);
+    } else if (command == 9 && prompt_kind == 7 && offline_name_box) {
+        bool valid = argument.size() >= 3 && argument.size() <= 16;
+        for (auto c : argument) if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) valid = false;
+        if (valid) { offline_input = argument; result = 1; }
+    } else if (command == 10 && prompt_kind == 6 && argument == "continue") result = 1;
+    else if (command == 10 && prompt_kind == 9 && argument == "not_now") result = 2;
+    if (!result) return mcp_launcher_reply(L"unavailable", L"Account action is invalid for the current dialog.");
+    const int previous_result = dialog_result;
+    try { dialog_result = result; active_dialog->Hide(); }
+    catch (...) { dialog_result = previous_result; offline_input = previous_input; throw; }
+    return mcp_launcher_reply(L"completed", command == 10 ? L"First-run choice submitted; the next screen is not yet confirmed." : L"Account dialog choice submitted; profile change is not yet confirmed.", true);
+}
+#endif
+}
+
+#ifdef HORIZON_UWP_MCP
+extern "C" const void* __cdecl horizon_uwp_preparation_context_borrow() {
+    return horizon_mcp_preparation::current ? horizon_mcp_preparation::current->get() : nullptr;
+}
+extern "C" int __cdecl horizon_uwp_preparation_context_push(const void* owned, void** previous) {
+    return horizon_mcp_preparation::push(owned,previous);
+}
+extern "C" void __cdecl horizon_uwp_preparation_context_pop(void* previous) {
+    horizon_mcp_preparation::pop(previous);
+}
+extern "C" const void* __cdecl horizon_uwp_continuation_context_borrow() {
+    return horizon_mcp_preparation::compound::borrow();
+}
+// Internal ABI: each successful push/pop pair is same-thread, strict LIFO.
+// Rust keeps its restoration guard private inside a closure-scoped entry.
+extern "C" int __cdecl horizon_uwp_continuation_context_push(const void* owned, void** previous) {
+    return horizon_mcp_preparation::compound::push(owned,previous);
+}
+extern "C" void __cdecl horizon_uwp_continuation_context_pop(void* previous) {
+    horizon_mcp_preparation::compound::pop(previous);
+}
+extern "C" uint64_t __cdecl horizon_uwp_dialog_choice_generation(const void* preparation) {
+    if(!horizon_uwp_mcp_play_handoff_enabled())return 0;
+    std::lock_guard<std::mutex> guard(prompt_choice_mutex);
+    return mcp_play_handoff.generation(preparation);
+}
+extern "C" int __cdecl horizon_uwp_dialog_choice_take(const void* preparation,uint64_t generation,int* selected,const void** owned) {
+    if(selected)*selected=0;if(owned)*owned=nullptr;
+    if(!horizon_uwp_mcp_play_handoff_enabled())return -1;
+    auto mutation=[&]{std::lock_guard<std::mutex> guard(prompt_choice_mutex);return mcp_play_handoff.take(preparation,generation,choice,selected,owned);}();
+    return mutation.status;
+}
+// UI-only future admission hook. Snapshot lifetime covers the synchronous
+// callback, while Rust is free to use bounded admission without our slot lock.
+extern "C" int __cdecl horizon_uwp_mcp_play_prompt_visit(void* context,int(__cdecl* visit)(void*,const void*,uint64_t)) {
+    try {
+        if(!horizon_uwp_mcp_play_handoff_enabled() || !visit || !dispatcher || !dispatcher->HasThreadAccess)return -1;
+        McpPlayHandoff::Prompt prompt;
+        {std::unique_lock<std::mutex> guard(prompt_choice_mutex,std::try_to_lock);if(!guard.owns_lock())return -1;prompt=mcp_play_handoff.prompt();}
+        if(!prompt.preparation || !horizon_mcp_preparation::allowed(prompt.preparation))return -1;
+        return visit(context,prompt.preparation.get(),prompt.generation);
+    }catch(...){horizon_uwp_mcp_preparation_fail();return -1;}
+}
+// Consumes owned on EVERY result, including disabled, stale, or wrong thread.
+extern "C" int __cdecl horizon_uwp_mcp_play_choice_publish(uint64_t generation,const void* preparation,const void* owned) {
+    McpPlayHandoff::Owned incoming(owned);
+    try {
+        if(!horizon_uwp_mcp_play_handoff_enabled() || !dispatcher || !dispatcher->HasThreadAccess)return -1;
+        auto mutation=[&]() -> McpPlayHandoff::Mutation {
+            std::unique_lock<std::mutex> guard(prompt_choice_mutex,std::try_to_lock);
+            if(!guard.owns_lock())return {-1,McpPlayHandoff::Retired{{},std::move(incoming)}};
+            return mcp_play_handoff.publish(generation,preparation,std::move(incoming),choice);
+        }();
+        return mutation.status;
+    }catch(...){horizon_uwp_mcp_preparation_fail();return -1;}
+}
+extern "C" uint64_t __cdecl horizon_uwp_mcp_play_submit(void* context,McpScopedPlayJobs::Visit visit,McpScopedPlayJobs::Release release,uint32_t timeout_ms) {
+    McpScopedPlayJobs::Permit owned(context,visit,release);
+    auto poison=[]() noexcept {horizon_uwp_mcp_preparation_fail();};
+    try {
+    if(!horizon_uwp_mcp_play_handoff_enabled() || !dispatcher || dispatcher->HasThreadAccess)return 0;
+    return mcp_scoped_play_jobs().submit(std::move(owned),timeout_ms,
+        []{return horizon_uwp_mcp_play_handoff_enabled() && dispatcher && !dispatcher->HasThreadAccess;},
+        [](std::shared_ptr<McpScopedPlayJobs::Job> job) {
+            return dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([job] {
+                McpScopedPlayJobs::execute(job,
+                    [](void* context,McpScopedPlayJobs::Visit visit){return horizon_uwp_mcp_play_prompt_visit(context,visit);},
+                    []{return horizon_uwp_mcp_play_handoff_enabled() && horizon_uwp_mcp_scoped_active() && dispatcher && dispatcher->HasThreadAccess;},
+                    []{return GetTickCount64();},[]() noexcept {horizon_uwp_mcp_preparation_fail();});
+            }));
+        },
+        [](IAsyncAction^ operation,std::shared_ptr<McpScopedPlayJobs::Job> job) {
+            create_task(operation).then([job](task<void> completed) {
+                bool success=true;try{completed.get();}catch(...){success=false;}
+                McpScopedPlayJobs::completed(job,success,[]() noexcept {horizon_uwp_mcp_preparation_fail();});
+            });
+        },[]{return GetTickCount64();},poison);
+    }catch(...){return 0;} // known pre-dispatch property/queue-allocation failure
+}
+extern "C" int32_t __cdecl horizon_uwp_mcp_play_poll(uint64_t id) {
+    try {if(!horizon_uwp_mcp_play_handoff_enabled() || (dispatcher && dispatcher->HasThreadAccess))return -1;return mcp_scoped_play_jobs().poll(id,GetTickCount64());}
+    catch(...){horizon_uwp_mcp_preparation_fail();return -1;}
+}
+extern "C" int32_t __cdecl horizon_uwp_mcp_play_cancel(uint64_t id) {
+    try {if(!horizon_uwp_mcp_play_handoff_enabled() || (dispatcher && dispatcher->HasThreadAccess))return -1;return mcp_scoped_play_jobs().cancel(id,GetTickCount64());}
+    catch(...){horizon_uwp_mcp_preparation_fail();return -1;}
+}
+extern "C" void __cdecl horizon_uwp_mcp_policy_changed() {
+    // Game/UI event notification only. Desired suspend/close state is preserved;
+    // all settings, listener and protected-state work stays on the worker.
+    schedule_mcp_lifecycle(false, nullptr, true);
+}
+extern "C" uint64_t __cdecl horizon_uwp_mcp_launcher_scoped_snapshot(void* context,
+    McpScopedLauncherJobs::Start start, McpScopedLauncherJobs::Callback finish,
+    McpScopedLauncherJobs::Callback release, uint32_t timeout_ms) {
+    // Stack ownership precedes allocation/property access so every rejected
+    // submission releases its Rust context, even if allocation/dispatch throws.
+    McpScopedLauncherJobs::Permit owned(context, start, finish, release);
+    try {
+        if (!owned.valid() || !dispatcher || dispatcher->HasThreadAccess) return 0;
+        auto permit = std::unique_ptr<McpScopedLauncherJobs::Permit>(new McpScopedLauncherJobs::Permit(std::move(owned)));
+        auto job = mcp_scoped_launcher_jobs.create(std::move(permit), GetTickCount64(), timeout_ms);
+        if (!job) return 0;
+        try {
+            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([job]() {
+                McpScopedLauncherJobs::execute(job, []() {
+                    return mcp_launcher_reply(L"completed", L"Launcher snapshot read.", true, true);
+                }, []() { return GetTickCount64(); });
+            }));
+        } catch (...) { mcp_scoped_launcher_jobs.cancel(job->id, GetTickCount64()); return 0; }
+        return job->id;
+    } catch (...) { return 0; }
+}
+extern "C" uint64_t __cdecl horizon_uwp_mcp_launcher_scoped_action(uint32_t command, const uint8_t* argument,
+    size_t length, void* context, McpScopedLauncherJobs::Start start,
+    McpScopedLauncherJobs::Callback finish, McpScopedLauncherJobs::Callback release, uint32_t timeout_ms) {
+    McpScopedLauncherJobs::Permit owned(context, start, finish, release);
+    try {
+        if (!owned.valid() || !McpScopedLauncherJobs::valid_action(command, argument, length) ||
+            !dispatcher || dispatcher->HasThreadAccess) return 0;
+        const std::string value(reinterpret_cast<const char*>(argument), length);
+        auto permit = std::unique_ptr<McpScopedLauncherJobs::Permit>(new McpScopedLauncherJobs::Permit(std::move(owned)));
+        auto job = mcp_scoped_launcher_jobs.create(std::move(permit), GetTickCount64(), timeout_ms);
+        if (!job) return 0;
+        try {
+            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([job, command, value]() {
+                McpScopedLauncherJobs::execute(job, [command, value]() {
+                    return mcp_launcher_execute(command, value, true);
+                }, []() { return GetTickCount64(); });
+            }));
+        } catch (...) { mcp_scoped_launcher_jobs.cancel(job->id, GetTickCount64()); return 0; }
+        return job->id;
+    } catch (...) { return 0; }
+}
+extern "C" int32_t __cdecl horizon_uwp_mcp_launcher_scoped_poll(uint64_t id, uint8_t* buffer, size_t capacity, size_t* written) {
+    try { return mcp_scoped_launcher_jobs.poll(id, GetTickCount64(), buffer, capacity, written); } catch (...) { return -1; }
+}
+extern "C" int32_t __cdecl horizon_uwp_mcp_launcher_scoped_cancel(uint64_t id) {
+    try { return mcp_scoped_launcher_jobs.cancel(id, GetTickCount64()); } catch (...) { return -1; }
+}
+extern "C" uint64_t __cdecl horizon_uwp_mcp_launcher_submit(uint32_t command, const uint8_t* argument, size_t length, uint32_t timeout_ms) {
+    if (!dispatcher || command < 1 || command > 14 || length > 128 || (length && !argument) || timeout_ms < 100 || timeout_ms > 30000) return 0;
+    if (((command == 1 || command == 4 || command == 5 || command == 7 || command == 14) && length != 0) ||
+        ((command == 2 || command == 3 || command == 6 || command == 8 || command == 9 || command == 10 || command == 11 || command == 12 || command == 13) && length == 0)) return 0;
+    try {
+        std::string value;
+        if (length) value.assign(reinterpret_cast<const char*>(argument), length);
+        auto job = mcp_launcher_jobs.create(command, std::move(value), GetTickCount64(), timeout_ms);
+        if (!job) return 0;
+        try {
+            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([job]() {
+                mcp_launcher_jobs.execute(job,
+                    [job]() { return mcp_launcher_execute(job->command, job->argument); },
+                    []() { return GetTickCount64(); });
+            })));
+        } catch (...) { mcp_launcher_jobs.cancel(job->id, GetTickCount64()); return 0; }
+        return job->id;
+    } catch (...) { return 0; }
+}
+extern "C" int32_t __cdecl horizon_uwp_mcp_launcher_poll(uint64_t id, uint8_t* buffer, size_t capacity, size_t* written) {
+    try { return mcp_launcher_jobs.poll(id, GetTickCount64(), buffer, capacity, written); } catch (...) { return -1; }
+}
+extern "C" int32_t __cdecl horizon_uwp_mcp_launcher_cancel(uint64_t id) {
+    try { return mcp_launcher_jobs.cancel(id, GetTickCount64()); } catch (...) { return -1; }
+}
+extern "C" void __cdecl horizon_uwp_mcp_launcher_invalidate() {
+    try { mcp_launcher_jobs.invalidate(GetTickCount64()); } catch (...) {}
+}
+#endif
 
 namespace HorizonUWP {
 public ref class App sealed : Application, Windows::UI::Xaml::Markup::IXamlMetadataProvider {
@@ -3225,6 +4050,9 @@ public:
 protected:
     virtual void OnLaunched(LaunchActivatedEventArgs^ args) override {
         try {
+        const auto preparation=horizon_mcp_preparation::capture();
+        horizon_mcp_preparation::Scope preparation_scope(preparation);
+        if (!horizon_mcp_preparation::allowed(preparation)) return;
         PROBE_STAGE(L"OnLaunched");
         auto window = Window::Current;
         if (args && args->Arguments && args->Arguments->Length() <= 1024) {
@@ -3264,6 +4092,31 @@ protected:
         }
         dispatcher = window->Dispatcher;
         horizon_uwp_attach_shell(CoreWindow::GetForCurrentThread());
+#ifdef HORIZON_UWP_MCP
+        if (!dispatcher->HasThreadAccess || horizon_uwp_mcp_register_ui_thread() != 1) {
+            mcp_closed.store(true);
+            horizon_uwp_trace_shell_event("MCP UI registration failed closed");
+        }
+#endif
+#ifdef HORIZON_UWP_MCP
+        Suspending += ref new Windows::UI::Xaml::SuspendingEventHandler(
+            [](Platform::Object^, Windows::ApplicationModel::SuspendingEventArgs^ event) {
+                schedule_mcp_lifecycle(false, event->SuspendingOperation->GetDeferral());
+            });
+        Resuming += ref new EventHandler<Platform::Object^>([](Platform::Object^, Platform::Object^) {
+            schedule_mcp_lifecycle(true);
+        });
+        window->Closed += ref new WindowClosedEventHandler([](Platform::Object^, CoreWindowEventArgs^) {
+            mcp_closed.store(true);
+            auto retired=[]{std::lock_guard<std::mutex> guard(prompt_choice_mutex);return mcp_play_handoff.clear();}();
+            if (mcp_enrollment_timer) mcp_enrollment_timer->Cancel();
+            schedule_mcp_lifecycle(false);
+        });
+        TimeSpan enrollment_period{}; enrollment_period.Duration = 20000000;
+        mcp_enrollment_timer = ThreadPoolTimer::CreatePeriodicTimer(ref new TimerElapsedHandler(
+            [](ThreadPoolTimer^) { if (mcp_desired.load() && !mcp_closed.load()) schedule_mcp_lifecycle(false, nullptr, true); }), enrollment_period);
+        schedule_mcp_lifecycle(true);
+#endif
         page = ref new Page();
         content = ref new ContentControl();
         content->HorizontalContentAlignment = HorizontalAlignment::Stretch;
@@ -3447,12 +4300,12 @@ protected:
                 profile_flyout_open = true;
 #ifndef HORIZON_UWP_SHELL_PROBE
                 if (controller_is_last_input && dispatcher) {
-                    dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() {
+                    dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([]() {
                         if (!profile_flyout_open || !profile_flyout) return;
                         auto root = dynamic_cast<DependencyObject^>(profile_flyout->Content);
                         auto first = root ? dynamic_cast<Control^>(FocusManager::FindFirstFocusableElement(root)) : nullptr;
                         if (first) first->Focus(FocusState::Programmatic);
-                    }));
+                    })));
                 }
 #endif
             });
@@ -3616,12 +4469,12 @@ protected:
         update_live_tile();
         ui_settings->ColorValuesChanged += ref new TypedEventHandler<UISettings^, Platform::Object^>(
             [](UISettings^, Platform::Object^) {
-                try { dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { apply_theme(); if (prompt_kind == 0) refresh(); })); }
+                try { dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([]() { apply_theme(); if (prompt_kind == 0) refresh(); }))); }
                 catch (...) {}
             });
         accessibility->HighContrastChanged += ref new TypedEventHandler<AccessibilitySettings^, Platform::Object^>(
             [](AccessibilitySettings^, Platform::Object^) {
-                try { dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { apply_theme(); if (prompt_kind == 0) refresh(); })); }
+                try { dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([]() { apply_theme(); if (prompt_kind == 0) refresh(); }))); }
                 catch (...) {}
             });
         PROBE_STAGE(L"Window activated");
@@ -3728,7 +4581,7 @@ protected:
             renderer_available = true;
         }
         if (prompt_kind == 0) refresh();
-        ThreadPool::RunAsync(ref new WorkItemHandler([](IAsyncAction^) {
+        ThreadPool::RunAsync(ref new WorkItemHandler(horizon_mcp_preparation::work<IAsyncAction^>([](IAsyncAction^) {
             PROBE_STAGE(L"Worker started");
             horizon_uwp_trace_shell_event("initial game-session preparation started");
             auto local = ApplicationData::Current->LocalFolder->Path;
@@ -3737,9 +4590,43 @@ protected:
             char event[96];
             sprintf_s(event, "initial game-session preparation returned %d", result);
             horizon_uwp_trace_shell_event(event);
-            if (result == 1) dispatcher->RunAsync(CoreDispatcherPriority::Normal,
-                ref new DispatchedHandler([]() { horizon_uwp_open_game_view(); }));
-        }));
+            if (result == 1) {
+#ifdef HORIZON_UWP_MCP
+                if(horizon_uwp_mcp_play_handoff_enabled()) {
+                    const auto preparation=horizon_mcp_preparation::capture();
+                    const void* owned=nullptr;
+                    const auto handoff=horizon_uwp_mcp_prepared_play_owner(preparation.get(),&owned);
+                    const auto play=horizon_mcp_preparation::compound::adopt(owned);
+                    if((handoff!=0 && handoff!=1) || (handoff==1 && !play) || (handoff==0 && play)) {
+                        horizon_uwp_mcp_preparation_fail();return;
+                    }
+                    if(handoff==1) {
+                        horizon_mcp_preparation::compound::Scope play_scope(play);
+                        horizon_mcp_preparation::compound::PreparedRegistration registration(preparation,play);
+                        if(!horizon_mcp_preparation::compound::allowed(play))return;
+                        const auto owners=horizon_mcp_preparation::compound::reserve_operation();
+                        auto dispatched=ref new DispatchedHandler([preparation,owner=owners.callback]() {
+                                horizon_mcp_preparation::Scope flow(preparation);
+                                horizon_mcp_preparation::compound::Scope scope(owner);
+                                if(!horizon_mcp_preparation::compound::allowed(owner,true)) {
+                                    // This actual callback has issued no game
+                                    // startup; retire only its exact selection.
+                                    (void)horizon_uwp_mcp_prepared_play_discard(preparation.get(),owner.get());
+                                    horizon_uwp_mcp_preparation_fail();return;
+                                }
+                                horizon_uwp_open_game_view();
+                            });
+                        registration.issuing();
+                        auto operation=dispatcher->RunAsync(CoreDispatcherPriority::Normal,dispatched);
+                        horizon_mcp_preparation::compound::observe(create_task(operation),owners.completion);
+                        registration.committed();return;
+                    }
+                }
+#endif
+                dispatcher->RunAsync(CoreDispatcherPriority::Normal,
+                    ref new DispatchedHandler(horizon_mcp_preparation::ui([]() { horizon_uwp_open_game_view(); })));
+            }
+        })));
         } catch (Platform::Exception^ error) {
             trace_platform_error("startup exception", error);
             try {
@@ -3816,18 +4703,37 @@ extern "C" int __cdecl horizon_uwp_dialog_show(const unsigned char* bytes, size_
         auto value = decode(bytes, length);
         if (!dispatcher || !value || kind > 9) return -1;
         auto accounts = kind == 5 ? account_labels : nullptr;
-        const unsigned generation = ++prompt_generation;
-        choice.store(0);
-        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([value, accounts, kind, generation]() {
+        unsigned generation;
+#ifdef HORIZON_UWP_MCP
+        const bool play_handoff=horizon_uwp_mcp_play_handoff_enabled()!=0;
+        const auto play_preparation=play_handoff && kind==0 ? horizon_mcp_preparation::capture() : horizon_mcp_preparation::Flow{};
+#endif
+        auto reset=[&] {
+            std::lock_guard<std::mutex> guard(prompt_choice_mutex);generation=++prompt_generation;choice.store(0);
+#ifdef HORIZON_UWP_MCP
+            if(play_handoff)return mcp_play_handoff.reset(play_preparation,generation,kind==0);
+#endif
+            return McpPlayHandoff::Mutation{1};
+        }();
+        if(!reset.status){
+#ifdef HORIZON_UWP_MCP
+            horizon_uwp_mcp_preparation_fail();
+#endif
+            return -1;
+        }
+        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([value, accounts, kind, generation]() {
             if (generation != prompt_generation.load()) return;
             try {
                 displayed_generation = generation; prompt_text = value; prompt_kind = kind;
                 if (kind == 0) { refresh(); try_pending_tile_launch(generation); }
                 else show_prompt_dialog(value, accounts, kind, generation);
+#ifdef HORIZON_UWP_MCP
+                if(horizon_uwp_mcp_play_handoff_enabled()){std::unique_lock<std::mutex> guard(prompt_choice_mutex,std::try_to_lock);if(guard.owns_lock())mcp_play_handoff.shown(generation);}
+#endif
                 PROBE_STAGE(L"Prompt ready");
             }
-            catch (...) { choice.store(-2); }
-        }));
+            catch (...) { std::lock_guard<std::mutex> guard(prompt_choice_mutex); if (generation == prompt_generation.load()) choice.store(-2); }
+        })));
         return 0;
     } catch (...) { return -1; }
 }
@@ -3875,11 +4781,17 @@ extern "C" void __cdecl horizon_uwp_dialog_cancel() {
     try {
         const auto generation = prompt_generation.load();
         if (!dispatcher) { choice.store(-1); return; }
-        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([generation]() {
+        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([generation]() {
             if (generation != prompt_generation.load()) return;
+#ifdef HORIZON_UWP_MCP
+            auto retired=[] {
+                if(horizon_uwp_mcp_play_handoff_enabled()){std::lock_guard<std::mutex> guard(prompt_choice_mutex);return mcp_play_handoff.clear();}
+                return McpPlayHandoff::Retired{};
+            }();
+#endif
             if (active_dialog) { dialog_result = -1; active_dialog->Hide(); }
             else choose(-1, generation);
-        }));
+        })));
     } catch (...) { choice.store(-1); }
 }
 extern "C" void __cdecl horizon_uwp_page_profile(const unsigned char* bytes, size_t length, unsigned kind) {
@@ -3887,22 +4799,22 @@ extern "C" void __cdecl horizon_uwp_page_profile(const unsigned char* bytes, siz
         auto value = length ? decode(bytes, length) : ref new Platform::String(L"Profile");
         const unsigned current_kind = length && kind <= 3 ? kind : 0;
         if (value && dispatcher) dispatcher->RunAsync(CoreDispatcherPriority::Normal,
-            ref new DispatchedHandler([value, current_kind]() {
+            ref new DispatchedHandler(horizon_mcp_preparation::ui([value, current_kind]() {
                 profile = value; profile_kind = current_kind; update_profile_navigation();
                 if (current_kind != 1 && current_kind != 3) { profile_skin = nullptr; clear_tile_skin(); }
                 else { tile_skin_available = false; update_live_tile(); }
                 if (prompt_kind == 0) refresh();
-            }));
+            })));
     } catch (...) {}
 }
 extern "C" void __cdecl horizon_uwp_page_update_notice(const unsigned char* bytes, size_t length) {
     try {
         auto value = decode(bytes, length);
         if (!value || !dispatcher) return;
-        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([value]() {
+        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler(horizon_mcp_preparation::ui([value]() {
             update_notice_text = value;
             if (prompt_kind == 0) refresh();
-        }));
+        })));
     } catch (...) {}
 }
 extern "C" void __cdecl horizon_uwp_page_skin(const unsigned char* bytes, size_t length) {
@@ -3910,7 +4822,7 @@ extern "C" void __cdecl horizon_uwp_page_skin(const unsigned char* bytes, size_t
         const auto generation = ++skin_generation;
         auto value = length ? decode(bytes, length) : nullptr;
         if (dispatcher) dispatcher->RunAsync(CoreDispatcherPriority::Normal,
-            ref new DispatchedHandler([value, generation]() {
+            ref new DispatchedHandler(horizon_mcp_preparation::ui([value, generation]() {
                 if (generation != skin_generation.load()) return;
                 profile_skin = nullptr;
                 tile_skin_available = false;
@@ -3918,7 +4830,7 @@ extern "C" void __cdecl horizon_uwp_page_skin(const unsigned char* bytes, size_t
                 if (prompt_kind == 0) refresh();
                 if (value) load_profile_skin(value, generation); else clear_tile_skin();
                 update_live_tile();
-            }));
+            })));
     } catch (...) {}
 }
 extern "C" void __cdecl horizon_uwp_page_accounts(const unsigned char* bytes, size_t length) {
@@ -3927,7 +4839,7 @@ extern "C" void __cdecl horizon_uwp_page_accounts(const unsigned char* bytes, si
 extern "C" void __cdecl horizon_uwp_page_refresh_tile() {
     try {
         if (dispatcher) dispatcher->RunAsync(CoreDispatcherPriority::Normal,
-            ref new DispatchedHandler([]() { update_live_tile(); }));
+            ref new DispatchedHandler(horizon_mcp_preparation::ui([]() { update_live_tile(); })));
     } catch (...) {}
 }
 extern "C" size_t __cdecl horizon_uwp_page_switch_error(unsigned char* buffer, size_t capacity) {
@@ -4080,6 +4992,9 @@ extern "C" int32_t __cdecl horizon_uwp_attach_game_swapchain(void* swap_chain) {
 
 #endif
 static void __cdecl game_menu_shown_on_ui(void*) {
+    if (!game_view_active) return;
+    game_frame_visible = true;
+    horizon_uwp_trace_shell_event("first Horizon frame revealed; loading overlay dismissed");
     if (game_loading_spinner) game_loading_spinner->IsActive = false;
     if (game_loading_overlay) game_loading_overlay->Visibility = Visibility::Collapsed;
 }
@@ -4120,6 +5035,8 @@ extern "C" int32_t __cdecl horizon_uwp_page_show_game(int show) {
             return E_UNEXPECTED;
         }
         if (show > 0) {
+            if (!game_view_active) game_frame_visible = false;
+            game_view_active = true;
             horizon_uwp_set_game_surface_active(1);
             // All four renderers present through the same XAML composition
             // panel, keeping the game viewport below the desktop title bar.
@@ -4129,9 +5046,12 @@ extern "C" int32_t __cdecl horizon_uwp_page_show_game(int show) {
             update_game_surface_metrics();
             if (launcher_content) launcher_content->Visibility = Visibility::Collapsed;
             page->Visibility = Visibility::Visible;
-            if (game_loading_overlay) game_loading_overlay->Visibility = Visibility::Visible;
-            if (game_loading_spinner) game_loading_spinner->IsActive = true;
+            if (game_loading_overlay) game_loading_overlay->Visibility =
+                game_frame_visible ? Visibility::Collapsed : Visibility::Visible;
+            if (game_loading_spinner) game_loading_spinner->IsActive = !game_frame_visible;
         } else {
+            game_view_active = false;
+            game_frame_visible = false;
             if (renderer < kRendererCount) {
                 const HRESULT detach = detach_game_swapchain();
                 if (FAILED(detach)) {

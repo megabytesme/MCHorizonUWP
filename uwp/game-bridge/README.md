@@ -24,3 +24,24 @@ Use `aarch64-uwp-windows-msvc` for ARM64. Cargo's internal source override is
 unsupported and is tied to the toolchain version; the tested patches match
 Rust 1.99.1. Build the native host and package the resulting static library
 as described in `../host/README.md`. The native D3D11 path has also run on ARM32.
+
+For an isolated local-test package, place an empty `startup-trace.enabled` file
+in its app-local `game` directory before launching the app. The bridge enables
+Horizon's existing startup trace at `game/startup-trace.jsonl`, including the
+boot renderer, device, terrain/entity pipelines, and title/world handoff steps.
+On a fresh install where `game` does not yet exist, place the marker in the
+app's `LocalState` root instead; the trace is then `LocalState/startup-trace.jsonl`.
+The game-directory marker takes precedence when both exist. Regular packages
+ignore both markers. Remove the selected marker before the next app launch to
+disable tracing; each traced process overwrites the previous trace.
+
+The trace stays in app storage and is not uploaded. It contains named timings,
+numeric counters, and thread names; it does not capture screenshots or copy the
+game log. Thread names can be supplied by components, so review them before
+sharing the file. This diagnostic does not reduce startup work.
+
+The UWP source patch adds static begin/end/error marks for renderer construction,
+surface-release queue waits, and pipeline phases. Numeric resize records show
+requested and processed dimensions and whether the surface remains unconfigured;
+they do not prove a new frame reached the display. New marks contain no error
+payloads, shader source, paths, or player/server data.

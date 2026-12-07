@@ -18,7 +18,8 @@ param(
     [string]$ReleaseMetadataPath,
     [string]$EmbeddedNativeMods,
     [string]$WasmStandardLibrary,
-    [switch]$LegacyArm32Wasm
+    [switch]$LegacyArm32Wasm,
+    [switch]$McpListener
 )
 $ErrorActionPreference = 'Stop'
 if (-not $WinUIFramework) { $WinUIFramework = if ($Architecture -eq 'arm') { '2.7' } else { '2.8' } }
@@ -156,6 +157,7 @@ if ($Resources) {
 $licenseStage = Join-Path $stage 'licenses'
 New-Item -ItemType Directory -Force -Path $licenseStage | Out-Null
 $licenseFiles = @{
+    'BearSSL.txt' = 'uwp/mcp/LICENSE-BearSSL.txt'
     'gilrs-core-MIT.txt' = 'third_party/gilrs-core/LICENSE-MIT'
     'SDL-GameControllerDB.txt' = 'third_party/controller-mappings/LICENSE'
     'USB-ID-Repository.txt' = 'third_party/usb-ids/LICENSE'
@@ -245,6 +247,22 @@ if ($EmbeddedNativeMods) {
     $manifestXml = [xml]$manifest
     $manifestXml.Package.Properties.DisplayName = 'MCHorizonUWP Native Test'
     $manifestXml.Package.Applications.Application.VisualElements.SetAttribute('DisplayName', 'MCHorizonUWP Native Test')
+    $manifest = $manifestXml.OuterXml
+}
+if ($McpListener) {
+    if (-not $Game -or -not $GameBridge) { throw 'MCP listener capability requires a game host and bridge.' }
+    $manifestXml = [xml]$manifest
+    $namespace = $manifestXml.DocumentElement.NamespaceURI
+    $capabilities = $manifestXml.Package.Capabilities
+    $existing = @($capabilities.Capability | Where-Object { $_.Name -ceq 'internetClientServer' })
+    if ($existing.Count -gt 1) { throw 'Duplicate internetClientServer capability.' }
+    if ($existing.Count -eq 0) {
+        $capability = $manifestXml.CreateElement('Capability', $namespace)
+        $capability.SetAttribute('Name', 'internetClientServer')
+        $firstDevice = @($capabilities.DeviceCapability) | Select-Object -First 1
+        if ($firstDevice) { $capabilities.InsertBefore($capability, $firstDevice) | Out-Null }
+        else { $capabilities.AppendChild($capability) | Out-Null }
+    }
     $manifest = $manifestXml.OuterXml
 }
 Set-Content -Path (Join-Path $stage 'AppxManifest.xml') -Value $manifest -Encoding UTF8

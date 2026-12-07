@@ -3,12 +3,20 @@ param(
     [string]$SourceRoot,
     [ValidateSet('x86', 'x64', 'arm64', 'arm')][string[]]$Architecture = @('x86', 'x64', 'arm64', 'arm'),
     [string]$VisualStudioRoot = 'C:\Program Files\Microsoft Visual Studio\18\Community',
-    [string]$Arm32VisualStudioRoot = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools'
+    [string]$Arm32VisualStudioRoot = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools',
+    [ValidatePattern('^14\.\d+\.\d+$')][string]$MsvcVersion,
+    [string]$McpBearSslSource
 )
 
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($SourceRoot)) { $SourceRoot = Split-Path -Parent $PSScriptRoot }
 $source = (Resolve-Path -LiteralPath $SourceRoot).Path
+if ($McpBearSslSource) {
+    $McpBearSslSource = (Resolve-Path -LiteralPath $McpBearSslSource).Path
+    if (-not (Test-Path -LiteralPath (Join-Path $McpBearSslSource 'inc\bearssl.h') -PathType Leaf)) {
+        throw 'MCP BearSSL source headers are missing.'
+    }
+}
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw "Choose a new output directory; existing data is left untouched: $output" }
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ("MCHorizonHostKit-" + [guid]::NewGuid().ToString('N'))
@@ -16,6 +24,11 @@ New-Item -ItemType Directory -Path $temporary | Out-Null
 
 function Get-Toolset([string]$VsRoot) {
     $root = Join-Path $VsRoot 'VC\Tools\MSVC'
+    if ($MsvcVersion) {
+        $toolset = Join-Path $root $MsvcVersion
+        if (-not (Test-Path -LiteralPath $toolset -PathType Container)) { throw "MSVC toolset $MsvcVersion is missing under $root" }
+        return $toolset
+    }
     $toolset = Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name -Descending | Select-Object -First 1
     if (-not $toolset) { throw "No MSVC toolset found under $root" }
     return $toolset.FullName
@@ -60,12 +73,29 @@ try {
         $sourceRoot = Write-BatchLiteral $source
         $buildDirectory = Write-BatchLiteral $buildRoot
         $runtimeDirectory = Write-BatchLiteral $linkRoot
+        $vcvarsVersion = if ($MsvcVersion) { " -vcvars_ver=$MsvcVersion" } else { '' }
+        $bridgeDefinition = if ($McpBearSslSource) { 'game-bridge-mcp-exports.def' } else { 'game-bridge-exports.def' }
+        $mcpBatch = @()
+        if ($McpBearSslSource) {
+            $bearSource = Write-BatchLiteral $McpBearSslSource
+            $bearOutput = Write-BatchLiteral (Join-Path $buildRoot 'bearssl')
+            $mcpBatch = @(
+                "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$sourceRoot\uwp\mcp\host\build-bearssl.ps1`" -SourceDirectory `"$bearSource`" -OutputDirectory `"$bearOutput`"",
+                'if errorlevel 1 exit /b %ERRORLEVEL%',
+                'set HORIZON_UWP_MCP=1',
+                "set `"HORIZON_UWP_BEARSSL_SOURCE=$bearSource`"",
+                "set `"HORIZON_UWP_BEARSSL_LIB=$bearOutput\bearssl.lib`""
+            )
+        }
         $batch = @(
             '@echo off',
-            "call `"$vsRoot\VC\Auxiliary\Build\vcvarsall.bat`" $($target.Arch) store $($target.Sdk)",
+            "call `"$vsRoot\VC\Auxiliary\Build\vcvarsall.bat`" $($target.Arch) store $($target.Sdk)$vcvarsVersion",
             'if errorlevel 1 exit /b %ERRORLEVEL%',
             'set HORIZON_UWP_PREPARED_ENV=1',
-            "lib.exe /nologo /def:`"$sourceRoot\uwp\host\game-bridge-exports.def`" /machine:$($target.Machine) /out:`"$buildDirectory\horizon_uwp_game_bridge.lib`"",
+            'set HORIZON_UWP_MCP=',
+            'set HORIZON_UWP_BEARSSL_SOURCE=',
+            'set HORIZON_UWP_BEARSSL_LIB=',
+            "lib.exe /nologo /def:`"$sourceRoot\uwp\host\$bridgeDefinition`" /machine:$($target.Machine) /out:`"$buildDirectory\horizon_uwp_game_bridge.lib`"",
             'if errorlevel 1 exit /b %ERRORLEVEL%',
             "set `"HORIZON_UWP_BUILD_DIR=$buildDirectory`"",
             "set `"HORIZON_UWP_VSROOT=$vsRoot`"",
@@ -79,7 +109,8 @@ try {
             'set HORIZON_UWP_ANGLE=1',
             'set HORIZON_UWP_TOUCH_MOD=1',
             'set HORIZON_UWP_DX12=1',
-            'set HORIZON_UWP_DEVICE_VIBRATION=1',
+            'set HORIZON_UWP_DEVICE_VIBRATION=1'
+        ) + $mcpBatch + @(
             "call `"$sourceRoot\uwp\host\build-game.cmd`" $name",
             'if errorlevel 1 exit /b %ERRORLEVEL%',
             "cl.exe /nologo /c /Zl /GS- /Fo`"$runtimeDirectory\tls_index.obj`" `"$sourceRoot\uwp\host\tls-index.c`"",

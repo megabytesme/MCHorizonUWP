@@ -11,6 +11,11 @@ extern "C" __declspec(dllimport) int __cdecl system(const char*);
 #include <atomic>
 #include <memory>
 #include <mutex>
+#ifdef HORIZON_UWP_MCP
+#include <ppltasks.h>
+#endif
+#include "../pregame/host/McpPreparationFlow.h"
+#include "McpResourceCapture.h"
 #include "Dx11Renderer.h"
 #ifdef HORIZON_UWP_GAME_BRIDGE
 #include "../window-bridge/CoreWindowEvents.h"
@@ -366,7 +371,13 @@ extern "C" void __cdecl horizon_uwp_resume_pregame_input() {
 #endif
 
 #ifdef HORIZON_UWP_GAME_BRIDGE
-static Platform::String^ resolve_resources(Platform::String^ local_path) {
+static Platform::String^ resolve_resources(Platform::String^ local_path,
+    const horizon_uwp::resource_capture::Bounds* capture_bounds = nullptr) {
+    using CaptureBounds = horizon_uwp::resource_capture::Bounds;
+    if (capture_bounds) {
+        if (!local_path) throw std::length_error("Resource capture local path");
+        CaptureBounds::text(local_path->Data(), local_path->Length(), CaptureBounds::path_units - 32);
+    }
     auto resources = Platform::String::Concat(local_path, ref new Platform::String(L"\\resources"));
     auto manifest = Platform::String::Concat(resources, ref new Platform::String(L"\\horizon-resources.json"));
     HANDLE local_manifest = CreateFile2(manifest->Data(), GENERIC_READ,
@@ -374,17 +385,26 @@ static Platform::String^ resolve_resources(Platform::String^ local_path) {
                                         OPEN_EXISTING, nullptr);
     if (local_manifest == INVALID_HANDLE_VALUE) {
         auto installed = Windows::ApplicationModel::Package::Current->InstalledLocation->Path;
+        if (capture_bounds) CaptureBounds::text(installed->Data(), installed->Length(), CaptureBounds::path_units - 32);
         resources = Platform::String::Concat(installed, ref new Platform::String(L"\\resources"));
         Platform::String^ framework_resources = nullptr;
         auto dependencies = Windows::ApplicationModel::Package::Current->Dependencies;
         auto publisher = Windows::ApplicationModel::Package::Current->Id->Publisher;
+        if (capture_bounds) {
+            if (dependencies->Size > CaptureBounds::dependencies) throw std::length_error("Resource capture dependencies");
+            CaptureBounds::text(publisher->Data(), publisher->Length(), CaptureBounds::identity_units);
+        }
         for (unsigned int index = 0; index < dependencies->Size; ++index) {
+            if (capture_bounds && index >= CaptureBounds::dependencies) throw std::length_error("Resource capture dependencies");
             auto dependency = dependencies->GetAt(index);
             auto name = dependency->Id->Name;
+            if (capture_bounds) CaptureBounds::text(name->Data(), name->Length(), CaptureBounds::identity_units);
             constexpr wchar_t prefix[] = L"Horizon.Asset.";
             if (wcsncmp(name->Data(), prefix, _countof(prefix) - 1) != 0) continue;
+            if (capture_bounds) CaptureBounds::text(dependency->Id->Publisher->Data(), dependency->Id->Publisher->Length(), CaptureBounds::identity_units);
             if (wcscmp(dependency->Id->Publisher->Data(), publisher->Data()) != 0) continue;
             if (framework_resources != nullptr) throw ref new Platform::FailureException();
+            if (capture_bounds) CaptureBounds::text(dependency->InstalledLocation->Path->Data(), dependency->InstalledLocation->Path->Length(), CaptureBounds::path_units - 32);
             framework_resources = Platform::String::Concat(
                 dependency->InstalledLocation->Path, ref new Platform::String(L"\\resources"));
         }
@@ -394,6 +414,27 @@ static Platform::String^ resolve_resources(Platform::String^ local_path) {
     }
     return resources;
 }
+#ifdef HORIZON_UWP_MCP
+// Dormant private capture: intentionally no C export, import library, route or
+// readiness verdict. The same resolver above is used by both launch callers.
+static horizon_uwp::resource_capture::Result capture_resource_roots(
+    void* context, bool(*visit)(void*, const horizon_uwp::resource_capture::Roots&)) noexcept {
+    using namespace horizon_uwp::resource_capture;
+    if (!visit) return Result::Unavailable;
+    static Capture capture;
+    return capture.run([] {
+        const DWORD ui = current_window_thread.load(std::memory_order_acquire);
+        return ui && GetCurrentThreadId() != ui;
+    }, [] {
+        const Bounds bounds;
+        const auto local = Windows::Storage::ApplicationData::Current->LocalFolder->Path;
+        const auto resources = resolve_resources(local, &bounds);
+        const auto game = Platform::String::Concat(local, ref new Platform::String(L"\\game"));
+        return Roots{std::wstring(resources->Data(), resources->Length()),
+                     std::wstring(game->Data(), game->Length())};
+    }, [=](const Roots& roots) { return visit(context, roots); });
+}
+#endif
 #ifdef HORIZON_UWP_XAML_SHELL
 extern "C" int __cdecl horizon_uwp_cache_vanilla_icon() {
     try {
@@ -753,6 +794,11 @@ extern "C" void __cdecl horizon_uwp_clipboard_set(const wchar_t* text, uint32_t 
 
 extern "C" int __cdecl horizon_uwp_fatal_done() { return fatal_done.load() ? 1 : 0; }
 extern "C" void __cdecl horizon_uwp_fatal_begin(const uint8_t* text, size_t len) {
+#ifdef HORIZON_UWP_MCP
+    if(horizon_uwp_mcp_play_handoff_enabled() && horizon_mcp_preparation::compound::borrow()) {
+        horizon_uwp_mcp_preparation_fail();fatal_done.store(true);return;
+    }
+#endif
     try {
         if (!text || !len || len > 4096 || !current_window) return;
         int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
@@ -869,6 +915,9 @@ public:
     virtual void Run() {
 #ifdef HORIZON_UWP_GAME_BRIDGE
         try {
+        const auto preparation=horizon_mcp_preparation::capture();
+        horizon_mcp_preparation::Scope preparation_scope(preparation);
+        if (!horizon_mcp_preparation::allowed(preparation)) return;
         auto local_path = Windows::Storage::ApplicationData::Current->LocalFolder->Path;
         auto resources = resolve_resources(local_path);
         auto game = Platform::String::Concat(local_path, ref new Platform::String(L"\\game"));
@@ -975,7 +1024,47 @@ public:
 #endif
 
 #ifdef HORIZON_UWP_XAML_SHELL
-static void close_game_process(bool return_home) {
+struct ScopedPlayLifetime {
+#ifdef HORIZON_UWP_MCP
+    horizon_mcp_preparation::compound::OperationOwners worker,finish,restart;
+    ScopedPlayLifetime() : worker(horizon_mcp_preparation::compound::reserve_operation()),
+        finish(horizon_mcp_preparation::compound::reserve_operation()),restart(horizon_mcp_preparation::compound::reserve_operation()) {}
+#endif
+};
+static void report_play_failure(const char* message,bool scoped) {
+#ifdef HORIZON_UWP_MCP
+    if(scoped) {
+        // Scoped failure must not launch an unrelated asynchronous fatal-dialog
+        // chain. Preserve the diagnostic and poison uncertain teardown instead.
+        horizon_uwp_report_error(reinterpret_cast<const uint8_t*>(message),strlen(message));
+        horizon_uwp_mcp_preparation_fail();return;
+    }
+#else
+    (void)scoped;
+#endif
+    report_native_failure(message);
+}
+static void close_game_process(bool return_home,std::shared_ptr<ScopedPlayLifetime> play={}) {
+#ifdef HORIZON_UWP_MCP
+    if(play) {
+#if !defined(_M_ARM)
+        if(return_home) {
+            horizon_mcp_preparation::AsyncSetup registration;
+            try {
+                auto restart=CoreApplication::RequestRestartAsync(L"");
+                auto completed=Concurrency::create_task(restart).then([play](Concurrency::task<AppRestartFailureReason> task) {
+                    horizon_mcp_preparation::compound::Scope scope(play->restart.callback);
+                    try {if(task.get()==AppRestartFailureReason::RestartPending)return;}catch(...){}
+                    CoreApplication::Exit();
+                });
+                horizon_mcp_preparation::compound::observe(completed,play->restart.completion);
+                registration.committed();return;
+            }catch(...){horizon_uwp_mcp_preparation_fail();return;}
+        }
+#endif
+        CoreApplication::Exit();return;
+    }
+#endif
 #if !defined(_M_ARM)
     if (return_home) {
         try {
@@ -1000,8 +1089,11 @@ static void close_game_process(bool return_home) {
     CoreApplication::Exit();
 }
 
-static void finish_game_in_primary_view(bool clean_exit) {
+static void finish_game_in_primary_view(bool clean_exit,std::shared_ptr<ScopedPlayLifetime> play={}) {
     if (GetCurrentThreadId() != primary_window_thread) {
+#ifdef HORIZON_UWP_MCP
+        if(play){horizon_uwp_mcp_preparation_fail();return;}
+#endif
         if (primary_dispatcher) primary_dispatcher->RunAsync(
             Windows::UI::Core::CoreDispatcherPriority::Normal,
             ref new Windows::UI::Core::DispatchedHandler([clean_exit]() { finish_game_in_primary_view(clean_exit); }));
@@ -1030,20 +1122,77 @@ static void finish_game_in_primary_view(bool clean_exit) {
     if (game_page_hidden && !account_window_closed.load()) {
         const int32_t page_result = horizon_uwp_page_show_game(return_home ? 0 : -1);
         if (page_result < 0)
-            report_native_failure("Horizon could not restore the pre-game page after the game stopped.");
+            report_play_failure("Horizon could not restore the pre-game page after the game stopped.",!!play);
     }
     game_page_hidden = false;
     game_phone = false;
     game_was_full_screen = false;
     game_application_view = nullptr;
     // Keep the launch guard set while Windows finishes the restart or exit.
-    close_game_process(return_home);
+#ifdef HORIZON_UWP_MCP
+    if (horizon_uwp_mcp_scoped_mode() && horizon_uwp_mcp_preparation_closed()) {
+        game_running.store(false,std::memory_order_release);
+        // The exclusive caller owns commit/restart. Do not terminate its writer
+        // merely because an old Play/game continuation has now retired.
+        return;
+    }
+#endif
+    close_game_process(return_home,play);
 }
 
+#ifdef HORIZON_UWP_MCP
+static void finish_scoped_game(bool clean_exit,horizon_mcp_preparation::Flow preparation,std::shared_ptr<ScopedPlayLifetime> play) noexcept {
+    // Cleanup uses owners reserved before issue, even after cancellation. A
+    // cancelled/destroyed dispatch is observed and permanently fails closed.
+    horizon_mcp_preparation::AsyncSetup registration;
+    try {
+        if(!primary_dispatcher)throw std::runtime_error("Game dispatcher unavailable");
+        auto operation=primary_dispatcher->RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,
+            ref new Windows::UI::Core::DispatchedHandler([clean_exit,preparation,play]() {
+                horizon_mcp_preparation::Scope flow(preparation);
+                horizon_mcp_preparation::compound::Scope scope(play->finish.callback);
+                finish_game_in_primary_view(clean_exit,play);
+            }));
+        horizon_mcp_preparation::compound::observe(Concurrency::create_task(operation),play->finish.completion);
+        registration.committed();
+    }catch(...){horizon_uwp_mcp_preparation_fail();}
+}
+#endif
+
 static void run_game_in_primary_view() {
-    if (!primary_window || GetCurrentThreadId() != primary_window_thread) {
-        report_native_failure("Horizon could not start the game on its UWP view thread.");
-        return;
+    const auto preparation=horizon_mcp_preparation::capture();
+    horizon_mcp_preparation::Scope preparation_scope(preparation);
+    if (!horizon_mcp_preparation::allowed(preparation)) return;
+    bool scoped_play=false;
+    horizon_mcp_preparation::compound::Owner exact;
+#ifdef HORIZON_UWP_MCP
+    if(horizon_uwp_mcp_play_handoff_enabled()) {
+        // Confirm local OR the exact transferred prepared context before any
+        // game-running flag, surface, input subscription or renderer effect.
+        if(horizon_uwp_mcp_prepared_play_current(preparation.get(),horizon_mcp_preparation::compound::borrow())!=1) {
+            // This frame has issued no game work. A stale exact selection may
+            // retire; foreign/untransferred contexts are rejected by Rust.
+            if(horizon_mcp_preparation::compound::borrow())
+                (void)horizon_uwp_mcp_prepared_play_discard(preparation.get(),horizon_mcp_preparation::compound::borrow());
+            horizon_uwp_mcp_preparation_fail();return;
+        }
+        scoped_play=horizon_mcp_preparation::compound::borrow()!=nullptr;
+    }
+    if(scoped_play)exact=*horizon_mcp_preparation::compound::current;
+#endif
+    horizon_mcp_preparation::compound::Scope exact_scope(exact,scoped_play);
+    const auto require_play=[exact,scoped_play]() {
+        if(scoped_play && !horizon_mcp_preparation::compound::allowed(exact,true))throw std::runtime_error("Play was cancelled");
+    };
+    std::shared_ptr<ScopedPlayLifetime> play;
+    {
+        horizon_mcp_preparation::compound::PreparedRegistration preflight(preparation,exact,scoped_play);
+        require_play();
+        if (!primary_window || GetCurrentThreadId() != primary_window_thread) {
+            report_play_failure("Horizon could not start the game on its UWP view thread.",scoped_play);
+            return;
+        }
+        preflight.committed();
     }
     bool expected = false;
     if (!game_running.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
@@ -1060,6 +1209,13 @@ static void run_game_in_primary_view() {
     bool gyro_visible = false;
 #endif
     try {
+#ifdef HORIZON_UWP_MCP
+        // The original exact Scope outlives this guard, including allocation
+        // and reservation failures before play has received a value.
+        horizon_mcp_preparation::compound::PreparedRegistration scoped_registration(preparation,exact,scoped_play);
+        if(scoped_play)play=std::make_shared<ScopedPlayLifetime>();
+#endif
+        require_play();
         auto local_path = Windows::Storage::ApplicationData::Current->LocalFolder->Path;
         auto resources = resolve_resources(local_path);
         auto game = Platform::String::Concat(local_path, ref new Platform::String(L"\\game"));
@@ -1073,6 +1229,7 @@ static void run_game_in_primary_view() {
         phone = Windows::Foundation::Metadata::ApiInformation::IsApiContractPresent(
             L"Windows.Phone.PhoneContract", 1);
         if (phone && !was_full_screen) {
+            require_play();
             try { application_view->TryEnterFullScreenMode(); }
             catch (Platform::Exception^) {}
         }
@@ -1081,12 +1238,15 @@ static void run_game_in_primary_view() {
         // Mobile builds can reject CoreWindow input event registration after
         // Window::Content is cleared, even though the CoreWindow is unchanged.
         stage = "attaching game input to the existing CoreWindow";
+        require_play();
         events = ref new horizon_uwp::CoreWindowEvents(window, queue_event, nullptr);
 
         stage = "sending the initial game size";
+        require_play();
         events->EmitInitialSize();
 
         stage = "showing the game surface over the launcher page";
+        require_play();
         const int32_t page_result = horizon_uwp_page_show_game(1);
         if (page_result < 0)
             throw Platform::Exception::CreateException(page_result);
@@ -1094,6 +1254,7 @@ static void run_game_in_primary_view() {
         horizon_uwp_trace_shell_event("game surface shown; waiting for the game renderer");
 
         if (renderer == 0) {
+            require_play();
 #ifdef HORIZON_UWP_NATIVE_D3D11
             // Bind the native composition swap chain to the existing XAML panel.
             stage = "creating the Direct3D 11 composition surface on the UWP UI thread";
@@ -1107,6 +1268,7 @@ static void run_game_in_primary_view() {
 
 #ifdef HORIZON_UWP_TOUCH_MOD
         stage = "starting device gyroscope input";
+        require_play();
         horizon_uwp_gyro_set_visible(1);
         gyro_visible = true;
 #endif
@@ -1123,10 +1285,32 @@ static void run_game_in_primary_view() {
         game_gyro_visible = gyro_visible;
 #endif
         stage = "starting Horizon on the game worker";
-        Windows::System::Threading::ThreadPool::RunAsync(
-            ref new Windows::System::Threading::WorkItemHandler([resources, game, renderer](Windows::Foundation::IAsyncAction^) {
+        require_play();
+        auto work=ref new Windows::System::Threading::WorkItemHandler([resources, game, renderer, preparation,play](Windows::Foundation::IAsyncAction^) {
+                horizon_mcp_preparation::Scope preparation_scope(preparation);
+#ifdef HORIZON_UWP_MCP
+                horizon_mcp_preparation::compound::Scope exact_scope(play ? play->worker.callback : horizon_mcp_preparation::compound::Owner{},!!play);
+#endif
                 bool clean_exit = false;
                 try {
+                    if (!horizon_mcp_preparation::allowed(preparation)
+#ifdef HORIZON_UWP_MCP
+                        || (play && !horizon_mcp_preparation::compound::allowed(play->worker.callback))
+#endif
+                        ) {
+#ifdef HORIZON_UWP_MCP
+                        if(play) {
+                            // The actual worker callback has not entered Rust
+                            // or issued engine work. Cancellation can retire
+                            // exactly its own still-prepared selection.
+                            (void)horizon_uwp_mcp_prepared_play_discard(preparation.get(),play->worker.callback.get());
+                            finish_scoped_game(false,preparation,play);return;
+                        }
+#endif
+                        if (primary_dispatcher) primary_dispatcher->RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,
+                            ref new Windows::UI::Core::DispatchedHandler([preparation]() {horizon_mcp_preparation::Scope scope(preparation);finish_game_in_primary_view(false);}));
+                        return;
+                    }
                     horizon_uwp_trace_shell_event("game worker entering the Rust bridge");
                     const int32_t result = horizon_uwp_run_prepared(
                         reinterpret_cast<const uint16_t*>(resources->Data()), resources->Length(),
@@ -1135,7 +1319,7 @@ static void run_game_in_primary_view() {
                     char finish_event[96];
                     sprintf_s(finish_event, "game bridge returned %d", result);
                     horizon_uwp_trace_shell_event(finish_event);
-                    horizon_uwp_page_refresh_tile();
+                    if(!play)horizon_uwp_page_refresh_tile();
                 } catch (Platform::Exception^ error) {
                     char message[320];
                     char detail[160] = {};
@@ -1148,15 +1332,28 @@ static void run_game_in_primary_view() {
                     else sprintf_s(message,
                         "Horizon encountered a Windows error on the game worker (0x%08X). A diagnostic was saved in app storage.",
                         static_cast<unsigned>(error->HResult));
-                    report_native_failure(message);
+                    report_play_failure(message,!!play);
                 } catch (...) {
-                    report_native_failure("Horizon encountered a native error on the game worker. A diagnostic was saved in app storage.");
+                    report_play_failure("Horizon encountered a native error on the game worker. A diagnostic was saved in app storage.",!!play);
                 }
+#ifdef HORIZON_UWP_MCP
+                if(play){finish_scoped_game(clean_exit,preparation,play);return;}
+#endif
                 if (primary_dispatcher) primary_dispatcher->RunAsync(
                     Windows::UI::Core::CoreDispatcherPriority::Normal,
-                    ref new Windows::UI::Core::DispatchedHandler([clean_exit]() { finish_game_in_primary_view(clean_exit); }));
-            }), Windows::System::Threading::WorkItemPriority::High,
+                    ref new Windows::UI::Core::DispatchedHandler([clean_exit,preparation]() {horizon_mcp_preparation::Scope scope(preparation);finish_game_in_primary_view(clean_exit);}));
+            });
+#ifdef HORIZON_UWP_MCP
+        // Delegate allocation above cannot have issued work. From this point,
+        // a throwing registration may already have scheduled the worker.
+        if(play){worker_started=true;scoped_registration.issuing();}
+#endif
+        auto operation=Windows::System::Threading::ThreadPool::RunAsync(work,Windows::System::Threading::WorkItemPriority::High,
             Windows::System::Threading::WorkItemOptions::TimeSliced);
+#ifdef HORIZON_UWP_MCP
+        if(play)horizon_mcp_preparation::compound::observe(Concurrency::create_task(operation),play->worker.completion);
+        scoped_registration.committed();
+#endif
         worker_started = true;
     } catch (Platform::Exception^ error) {
         char message[512];
@@ -1199,11 +1396,11 @@ static void run_game_in_primary_view() {
         else
             sprintf_s(message, "Horizon encountered a Windows error while %s (0x%08X). A diagnostic was saved in app storage.",
                 stage, static_cast<unsigned>(error->HResult));
-        report_native_failure(message);
+        report_play_failure(message,scoped_play);
     } catch (...) {
         char message[256];
         sprintf_s(message, "Horizon encountered a native error while %s. A diagnostic was saved in app storage.", stage);
-        report_native_failure(message);
+        report_play_failure(message,scoped_play);
     }
 
     if (worker_started) return;
@@ -1237,7 +1434,11 @@ extern "C" void __cdecl horizon_uwp_open_game_view() {
     try {
         run_game_in_primary_view();
     } catch (...) {
-        report_native_failure("Horizon could not start Horizon in the app window.");
+        bool scoped=false;
+#ifdef HORIZON_UWP_MCP
+        scoped=horizon_uwp_mcp_play_handoff_enabled() && horizon_mcp_preparation::compound::borrow();
+#endif
+        report_play_failure("Horizon could not start Horizon in the app window.",scoped);
     }
 }
 

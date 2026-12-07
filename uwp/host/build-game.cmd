@@ -34,6 +34,13 @@ if defined HORIZON_UWP_XAML_SHELL if not defined HORIZON_UWP_ACCOUNT (
     echo The XAML shell requires HORIZON_UWP_ACCOUNT.
     exit /b 1
 )
+if defined HORIZON_UWP_MCP (
+    if not defined HORIZON_UWP_XAML_SHELL (echo MCP requires the XAML shell. & exit /b 1)
+    if not defined HORIZON_UWP_BEARSSL_SOURCE (echo Set HORIZON_UWP_BEARSSL_SOURCE. & exit /b 1)
+    if not defined HORIZON_UWP_BEARSSL_LIB (echo Set HORIZON_UWP_BEARSSL_LIB for the target architecture. & exit /b 1)
+    if not exist "%HORIZON_UWP_BEARSSL_SOURCE%\inc\bearssl.h" (echo BearSSL headers are missing. & exit /b 1)
+    if not exist "%HORIZON_UWP_BEARSSL_LIB%" (echo BearSSL library is missing. & exit /b 1)
+)
 if not exist "%HORIZON_UWP_GAME_LIB%" exit /b 1
 set "VSROOT=C:\Program Files\Microsoft Visual Studio\18\Community"
 if /i "%ARCH%"=="arm" set "VSROOT=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools"
@@ -56,6 +63,7 @@ set "FRAME_DEFINE="
 if defined HORIZON_UWP_FRAME_PROBE set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_FRAME_PROBE"
 if defined HORIZON_UWP_DISPLAY_DIAGNOSTICS set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DISPLAY_DIAGNOSTICS"
 if defined HORIZON_UWP_ACCOUNT set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_ACCOUNT"
+if defined HORIZON_UWP_MCP set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_MCP"
 if defined HORIZON_UWP_XAML_SHELL set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_XAML_SHELL"
 if defined HORIZON_UWP_NATIVE_D3D11 set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_NATIVE_D3D11"
 if defined HORIZON_UWP_ANGLE set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_ANGLE"
@@ -67,6 +75,14 @@ if /i "%HORIZON_UWP_DEFAULT_RENDERER%"=="dx12" set "FRAME_DEFINE=%FRAME_DEFINE% 
 if /i "%HORIZON_UWP_DEFAULT_RENDERER%"=="wgpu-dx11" set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DEFAULT_RENDERER_WGPU_D3D11"
 if /i "%HORIZON_UWP_DEFAULT_RENDERER%"=="dx11" set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DEFAULT_RENDERER_WGPU_D3D11"
 pushd "%OUTDIR%"
+if defined HORIZON_UWP_MCP (
+    cl /nologo /MP /c /EHsc /std:c++17 /O2 /MD /DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_WIN32_WINNT=0x0A00 /I"%HORIZON_UWP_BEARSSL_SOURCE%\inc" /Fo"%OUTDIR%\McpListener.obj" "%~dp0..\mcp\host\McpListener.cpp"
+    if errorlevel 1 (popd & exit /b 1)
+    cl /nologo /MP /c /EHsc /ZW /std:c++17 /O2 /MD /DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_WIN32_WINNT=0x0A00 /AI"%WindowsSdkDir%UnionMetadata\%SDK%" /Fo"%OUTDIR%\McpEnrollment.obj" "%~dp0..\pregame\host\McpEnrollment.cpp"
+    if errorlevel 1 (popd & exit /b 1)
+    cl /nologo /MP /c /EHsc /ZW /std:c++17 /O2 /MD /DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_WIN32_WINNT=0x0A00 /AI"%WindowsSdkDir%UnionMetadata\%SDK%" /Fo"%OUTDIR%\ProtectedTransaction.obj" "%~dp0..\mcp\transactional\host\ProtectedTransaction.cpp"
+    if errorlevel 1 (popd & exit /b 1)
+)
 cl /nologo /MP /c /EHsc /ZW /std:c++17 /O2 /MD /DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_WIN32_WINNT=0x0A00 /DHORIZON_UWP_GAME_BRIDGE %FRAME_DEFINE% /AI"%WindowsSdkDir%UnionMetadata\%SDK%" /I"%~dp0..\dx11" /I"%OUTDIR%" "%~dp0App.cpp" "%~dp0..\dx11\Dx11Renderer.cpp" "%~dp0..\window-bridge\CoreWindowEvents.cpp"
 if errorlevel 1 (popd & exit /b 1)
 if defined HORIZON_UWP_XAUDIO (

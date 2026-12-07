@@ -13,7 +13,9 @@ param(
     [string]$BridgeArchiveDirectory,
     [switch]$Check,
     [switch]$NativeMods,
-    [switch]$WithBridge
+    [switch]$WithBridge,
+    [string]$VcRootOverride,
+    [string]$LlvmBinOverride
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,11 +34,11 @@ $targetKey = $target.Replace('-', '_')
 $buildId = "mchorizonuwp-$ClientVersion-patch-$PatchVersion-$Architecture-$UpstreamCommit"
 $toolchain = '1.99.1-x86_64-pc-windows-msvc'
 $programX86 = [Environment]::GetFolderPath('ProgramFilesX86')
-$vcRoot = Join-Path $programX86 'Microsoft Visual Studio/2022/BuildTools/VC'
+$vcRoot = if ($VcRootOverride) { (Resolve-Path -LiteralPath $VcRootOverride).Path } else { Join-Path $programX86 'Microsoft Visual Studio/2022/BuildTools/VC' }
 $vc = Join-Path $vcRoot 'Tools/MSVC/14.44.35207'
 $sdk = Join-Path $programX86 'Windows Kits/10'
 $sdkVersion = '10.0.19041.0'
-$llvm = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'LLVM/bin'
+$llvm = if ($LlvmBinOverride) { (Resolve-Path -LiteralPath $LlvmBinOverride).Path } else { Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'LLVM/bin' }
 $sysroot = (& rustup run $toolchain rustc --print sysroot)
 if ($LASTEXITCODE) { throw "Rust $toolchain is unavailable." }
 $lld = Join-Path $sysroot 'lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe'
@@ -57,6 +59,11 @@ if ($features.Where({ $_ -cnotmatch '^[a-z][a-z0-9-]+$' })) { throw 'A Cargo fea
 $nativeModsRecord = $null
 $buildBridge = -not $NativeMods -or $WithBridge
 if ($WithBridge -and -not $NativeMods) { throw 'Use -WithBridge with -NativeMods.' }
+if ($buildBridge) {
+    $mcpEnabled = ($features -ccontains 'mcp') -or ($features -ccontains 'mcp-input-test')
+    & "$source/uwp/host/check-bridge-imports.ps1" -HostExecutable "$kit/HorizonUWP.exe" `
+        -Dumpbin "$vc/bin/Hostx64/x64/dumpbin.exe" -Mcp:$mcpEnabled
+}
 if ($BridgeArchiveDirectory -and ($Check -or $NativeMods)) {
     throw 'An alternate archive directory requires a bridge-only release build.'
 }
@@ -87,6 +94,9 @@ if (Test-Path -LiteralPath (Join-Path $source $wasmConfig) -PathType Leaf) {
     throw 'Stage the pinned Wasmtime source and bridge lockfile before building with uwp-wasm.'
 }
 if ($Architecture -eq 'arm') {
+    if (-not $env:HORIZON_DX11_FL91_WAIT_GETDATA_FLUSH) {
+        $env:HORIZON_DX11_FL91_WAIT_GETDATA_FLUSH = '1'
+    }
     $armConfig = if (Test-Path -LiteralPath (Join-Path $source 'uwp/arm32-deps/Cargo.nightly-native-tls.lock')) {
         '.local/arm32-windows-sys/patches-native-tls.toml'
     } else { '.local/arm32-windows-sys/patches-offline-arm32.toml' }
@@ -120,6 +130,21 @@ $log = Join-Path $output "cargo-$command-$stamp.log"
 $rustSource = if ($PreparedRustSource) { (Resolve-Path -LiteralPath $PreparedRustSource).Path } else { Join-Path $output 'rust-src' }
 if (-not (Test-Path -LiteralPath "$rustSource/library/Cargo.toml" -PathType Leaf)) {
     & "$source/uwp/rust-std/prepare-source.ps1" -Destination $rustSource -Toolchain $toolchain
+}
+# An installed, unpatched rust-src also contains library/Cargo.toml. Reject it
+# before an expensive build: it can compile but imports forbidden desktop APIs.
+$uwpSourceChecks = @(
+    @{ Path = 'library/std/src/sys/stdio/mod.rs'; Pattern = 'target_vendor = "uwp"' },
+    @{ Path = 'library/std/src/sys/fs/windows.rs'; Pattern = 'fn open_uwp' },
+    @{ Path = 'library/std/src/sys/pal/windows/compat.rs'; Pattern = 'UWP cannot query arbitrary loaded modules' },
+    @{ Path = 'library/std/src/sys/env/uwp.rs'; Pattern = 'Process-local environment' }
+)
+foreach ($sourceCheck in $uwpSourceChecks) {
+    $path = Join-Path $rustSource $sourceCheck.Path
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or
+        -not (Select-String -LiteralPath $path -SimpleMatch $sourceCheck.Pattern -Quiet)) {
+        throw "Prepared Rust source is missing the UWP patch marker in $($sourceCheck.Path); use uwp/rust-std/prepare-source.ps1."
+    }
 }
 $env:TEMP = "$output/temp"
 $env:TMP = $env:TEMP
@@ -200,7 +225,7 @@ try {
             $library = $archives[0].FullName
         }
         & "$source/uwp/host/strict-bridge-link.ps1" -Architecture $Architecture -RustLibrary $library -HostKit $kit `
-            -MsvcToolsetRoot $vc -SdkRoot $sdk -RustLld $lld -SentinelObject "$kit/dead-import-sentinels.obj" -Output $bridge
+            -MsvcToolsetRoot $vc -SdkRoot $sdk -RustLld $lld -SentinelObject "$kit/dead-import-sentinels.obj" -Output $bridge -Mcp:$mcpEnabled
         $record.bridge_archive = $library
         $record.bridge_sha256 = (Get-FileHash -LiteralPath $bridge).Hash.ToLowerInvariant()
     }

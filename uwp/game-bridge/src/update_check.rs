@@ -141,8 +141,14 @@ pub fn spawn(
         return None;
     }
     let installed = installed?;
+    #[cfg(feature = "mcp")]
+    let flow = crate::mcp::preparation::Scope::capture();
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
+        #[cfg(feature = "mcp")]
+        let Ok(_flow) = crate::mcp::preparation::Scope::enter_captured(flow) else {
+            return;
+        };
         let notice = check_with_cache(&installed, &cache_path, |url, limit| {
             horizon_uwp_https_bridge::get(url, limit)
         });

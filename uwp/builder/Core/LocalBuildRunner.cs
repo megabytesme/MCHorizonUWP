@@ -310,6 +310,7 @@ public static class LocalBuildRunner
         {
             vcEnvironment["CC_thumbv7a_uwp_windows_msvc"] = ClangFinder.Find(probe) ?? throw new InvalidOperationException("Clang is missing.");
             vcEnvironment["CFLAGS_thumbv7a_uwp_windows_msvc"] = "-DWINAPI_FAMILY=WINAPI_FAMILY_APP";
+            vcEnvironment["HORIZON_DX11_FL91_WAIT_GETDATA_FLUSH"] = "1";
         }
         progress?.Report("Fetching missing Cargo dependencies from configured registries.");
         try

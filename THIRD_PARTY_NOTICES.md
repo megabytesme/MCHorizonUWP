@@ -1,5 +1,12 @@
 # Third-party notices
 
+## BearSSL
+
+The optional native MCP listener uses BearSSL at commit
+`7bea48e5e850ab4cafbe68d3765cdaba13a86d6f`. Its license and copyright
+notice are included in `uwp/mcp/LICENSE-BearSSL.txt` and packaged as
+`licenses/BearSSL.txt`.
+
 ## ZstdSharp.Port
 
 The MCHorizonUWP Builder bundles `ZstdSharp.Port` 0.8.8 by Oleg Stepanischev,

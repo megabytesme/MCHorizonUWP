@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory)][string]$RustLld,
     [Parameter(Mandatory)][string]$SentinelObject,
     [Parameter(Mandatory)][string]$Output,
-    [switch]$NativeMod
+    [switch]$NativeMod,
+    [switch]$Mcp
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,6 +28,8 @@ $targetMsvcRuntime = Join-Path $msvc "lib\$sdkArchitecture\store"
 $hostMsvcRuntime = Join-Path $msvc 'lib\x64'
 $bridgeExports = if ($NativeMod) {
     Join-Path $PSScriptRoot '..\native-mod-probe\packaged-native-exports.def'
+} elseif ($Mcp) {
+    Join-Path $PSScriptRoot 'game-bridge-mcp-exports.def'
 } else {
     Join-Path $PSScriptRoot 'game-bridge-exports.def'
 }

@@ -7,6 +7,10 @@ $ErrorActionPreference = 'Stop'
 $machine = @{ x86 = 'X86'; x64 = 'X64'; arm64 = 'ARM64'; arm = 'ARM' }[$Architecture]
 $objects = @('App.obj', 'Dx11Renderer.obj', 'CoreWindowEvents.obj', 'Srv.obj', 'Picker.obj')
 $libraries = @('d3d11.lib', 'dxgi.lib')
+if ($env:HORIZON_UWP_MCP) {
+    $objects += @('McpListener.obj', 'McpEnrollment.obj', 'ProtectedTransaction.obj')
+    $libraries += @($env:HORIZON_UWP_BEARSSL_LIB, 'ws2_32.lib', 'bcrypt.lib')
+}
 if ($env:HORIZON_UWP_DX12) { $libraries += 'd3d12.lib' }
 if ($env:HORIZON_UWP_XAUDIO) { $objects += 'XAudioStream.obj'; $libraries += 'xaudio2.lib' }
 if ($env:HORIZON_UWP_HTTP) { $objects += 'HttpBridge.obj' }
@@ -24,6 +28,19 @@ foreach ($object in $objects) {
 $bridge = [IO.Path]::GetFullPath($BridgeImportLibrary)
 if (-not (Test-Path -LiteralPath $bridge -PathType Leaf)) { throw 'The Rust bridge import library is missing.' }
 $hostDefinition = Join-Path $PSScriptRoot 'host-exports.def'
+if ($env:HORIZON_UWP_MCP) {
+    # The normal host does not compile the MCP-only entry points. Generate a
+    # build-local definition so disabling MCP keeps the existing export set.
+    $hostDefinition = Join-Path (Get-Location).Path 'host-exports-mcp.def'
+    $definition = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'host-exports.def')
+    $definition += "`r`nhorizon_uwp_mcp_launcher_submit`r`nhorizon_uwp_mcp_launcher_poll`r`nhorizon_uwp_mcp_launcher_cancel`r`nhorizon_uwp_mcp_launcher_invalidate`r`nhorizon_uwp_mcp_launcher_scoped_snapshot`r`nhorizon_uwp_mcp_launcher_scoped_action`r`nhorizon_uwp_mcp_launcher_scoped_poll`r`nhorizon_uwp_mcp_launcher_scoped_cancel`r`nhorizon_auth_state_read`r`nhorizon_auth_state_replace`r`nhorizon_auth_state_free`r`nhorizon_mcp_connection_attach_completion`r`n"
+    $definition += "horizon_uwp_mcp_policy_changed`r`n"
+    $definition += "horizon_uwp_preparation_context_push`r`nhorizon_uwp_preparation_context_pop`r`n"
+    $definition += "horizon_uwp_continuation_context_borrow`r`nhorizon_uwp_continuation_context_push`r`nhorizon_uwp_continuation_context_pop`r`n"
+    $definition += "horizon_uwp_preparation_context_borrow`r`nhorizon_uwp_dialog_choice_generation`r`nhorizon_uwp_dialog_choice_take`r`nhorizon_uwp_mcp_play_prompt_visit`r`nhorizon_uwp_mcp_play_choice_publish`r`n"
+    $definition += "horizon_uwp_mcp_play_submit`r`nhorizon_uwp_mcp_play_poll`r`nhorizon_uwp_mcp_play_cancel`r`n"
+    [IO.File]::WriteAllText($hostDefinition, $definition, [Text.Encoding]::ASCII)
+}
 $output = Join-Path (Get-Location).Path 'HorizonUWP.exe'
 $map = "$output.map"
 $importLibrary = Join-Path (Get-Location).Path 'HorizonUWPHost.lib'

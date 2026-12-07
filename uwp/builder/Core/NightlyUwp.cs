@@ -13,6 +13,8 @@ public static class NightlyUwp
     public const string NarratorPatch = "0.1.19";
     public const string NarratorClient = "0.1.19";
     internal const string HdrWgpuPatchHash = "4c31f9349e28d294fa6d1663a6c4d3cacc134a9a4c8b1e2aea63688230e0c934";
+    internal const string ArmLumiaWgpuPatchHash = "579e5ed7194d6855b1f5c78e6acd2231bf3bcea9ab05d737a9e097c2215811f9";
+    internal const string ArmLumiaHorizonPatchHash = "8ae499e18e23ac6979d553633c64b9b2f1533910a0d5a62c095bf4901b974c4a";
     internal const string HdrBridgeFeaturePatchHash = "c449c46562fbc802cbe0341227921d1d93a27706e091a35cdd0a8c9ece1e3234";
     internal const string HdrBridgeManifestHash = "7ef2a0100cf799e1472187d0a4905065d575106c56dbdeda9ba54b072ecca516";
     internal const string HdrBridgeConfiguredManifestHash = "ebd774643d7fce532beaa169ddaac42e91dde4d5dadebdef93b2728e074566e5";
