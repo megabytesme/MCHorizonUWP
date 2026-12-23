@@ -49,6 +49,9 @@ end = source.index("        log::info!(", start)
 world = replace_call(source[start:end], "build_renderer", "construct(failed)")
 release = body(gfx, "pub fn release_surface(")
 resize = body(gfx, "pub fn resize(&mut self, width: u32, height: u32)")
+needs_reconfigure_start = gfx.index("fn resize_needs_reconfigure(")
+needs_reconfigure_end = gfx.index("}", needs_reconfigure_start) + 1
+needs_reconfigure = gfx[needs_reconfigure_start:needs_reconfigure_end]
 harness = r"""
 #![allow(dead_code,unused_variables,dropping_copy_types)]
 use std::{sync::{Mutex,Arc},cell::{Cell,RefCell}};
@@ -81,7 +84,9 @@ impl Loading {
  Ok(renderer)
  }
 }
-struct FrameGen;impl FrameGen {fn stop(&self) {}}
+struct FrameGen { no_room: bool }
+impl FrameGen {fn stop(&self) {}}
+struct Oit { no_room: bool }
 struct Queue {saw_begin:Cell<bool>}
 impl Queue {fn wait(&self) {self.saw_begin.set(marks().last()==Some(&"renderer.release_surface.queue_wait.begin"));}}
 struct Limits {max_texture_dimension_2d:u32}
@@ -90,12 +95,14 @@ struct Config {width:u32,height:u32}
 struct Caps {depth_format:(),fl91:bool}
 struct External;impl External {fn resize(&mut self,_:[u32;2]) {}}
 fn drawable_size(w:u32,h:u32,max:u32)->bool {w>0&&h>0&&w<=max&&h<=max}
-struct Renderer {frame_gen:FrameGen,queue:Queue,spare_surface:Mutex<Option<()>>,surface:Option<Arc<()>>,device:Device,suspended:bool,config:Config,offscreen:Option<()>,depth:(),fl91_caps:Caps,external:Option<External>,surface_unconfigured:bool,configure_failed:bool}
+"""+needs_reconfigure+r"""
+struct Renderer {frame_export:Option<()>,frame_gen:FrameGen,oit:Option<Oit>,queue:Queue,spare_surface:Mutex<Option<()>>,surface:Option<Arc<()>>,device:Device,suspended:bool,config:Config,offscreen:Option<()>,depth:Option<()>,fl91_caps:Caps,external:Option<External>,surface_unconfigured:bool,configure_failed:bool}
 impl Renderer {
  fn stop_display_reader(&self) {}
  fn configure_surface(&mut self) {self.surface_unconfigured=self.configure_failed;}
  fn offscreen_target(_: &Device,_:&Config) {}
  fn depth(_:&Device,_:&Config,_:(),_:bool) {}
+ fn remake_depth(&mut self)->bool {self.depth=Some(());true}
  fn release_surface(&mut self) {
 """+release+r"""
  }
@@ -104,7 +111,7 @@ impl Renderer {
  }
 }
 fn loading()->Loading {Loading {renderer:None,error:None,gui:None}}
-fn renderer()->Renderer {Renderer {frame_gen:FrameGen,queue:Queue{saw_begin:Cell::new(false)},spare_surface:Mutex::new(None),surface:Some(Arc::new(())),device:Device,suspended:false,config:Config{width:1440,height:2560},offscreen:None,depth:(),fl91_caps:Caps{depth_format:(),fl91:false},external:None,surface_unconfigured:false,configure_failed:false}}
+fn renderer()->Renderer {Renderer {frame_export:None,frame_gen:FrameGen{no_room:false},oit:None,queue:Queue{saw_begin:Cell::new(false)},spare_surface:Mutex::new(None),surface:Some(Arc::new(())),device:Device,suspended:false,config:Config{width:1440,height:2560},offscreen:None,depth:Some(()),fl91_caps:Caps{depth_format:(),fl91:false},external:None,surface_unconfigured:false,configure_failed:false}}
 #[test]fn constructors_record_success_and_error_without_payloads() {
  for fail in [false,true] {
   reset(true);let mut l=loading();let e=ActiveEventLoop{exited:Cell::new(false)};l.boot(&e,fail);

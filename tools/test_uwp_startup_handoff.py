@@ -83,11 +83,15 @@ enum WindowEvent {
     Control,
     Draw,
 }
+trait GameApp<'a> {
+    fn about_to_wait(&mut self, _: &ActiveEventLoop);
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent);
+}
 mod split {
     pub struct Split<'a>(pub std::marker::PhantomData<&'a ()>);
-    impl Split<'_> {
-        pub fn about_to_wait(&mut self, _: &super::ActiveEventLoop) {}
-        pub fn window_event(
+    impl<'a> super::GameApp<'a> for Split<'a> {
+        fn about_to_wait(&mut self, _: &super::ActiveEventLoop) {}
+        fn window_event(
             &mut self,
             _: &super::ActiveEventLoop,
             _: super::WindowId,
@@ -98,11 +102,18 @@ mod split {
 }
 enum App {
     Loading(Box<Loading>),
-    Ready(Box<split::Split<'static>>),
+    Ready(Box<dyn GameApp<'static>>),
 }
 impl Loading {
     fn ready_for_handoff(&self) -> bool {
         __READY_BODY__
+    }
+    fn world_resources_done(&self) -> bool {
+        self.loaded
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|l| l.rest_loader.as_ref())
+            .is_none_or(|rest| rest.handle.is_finished())
     }
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
         self.polls += 1;
@@ -115,7 +126,7 @@ impl Loading {
             WindowEvent::Draw => self.draws += 1,
         }
     }
-    fn finish(&mut self, loaded: Loaded) -> Result<Option<split::Split<'static>>> {
+    fn finish(&mut self, loaded: Loaded) -> Result<Option<Box<dyn GameApp<'static>>>> {
         self.finishes += 1;
         self.retired = true;
         if let Some(rest) = loaded.rest_loader {
@@ -124,7 +135,7 @@ impl Loading {
                 .map_err(|_| "world resource loader panicked")?
                 .map_err(|s| -> Box<dyn std::error::Error> { s.into() })?;
         }
-        Ok(Some(split::Split(std::marker::PhantomData)))
+        Ok(Some(Box::new(split::Split(std::marker::PhantomData))))
     }
 }
 impl App {

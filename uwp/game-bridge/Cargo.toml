@@ -46,6 +46,7 @@ wgpu = { version = "31.0.1", default-features = false, features = ["std", "gles"
 raw-window-handle = "0.6.2"
 
 [patch.crates-io]
+cap-primitives = { path = "../../third_party/cap-primitives" }
 gilrs-core = { path = "../../third_party/gilrs-core" }
 # megabytesme/wgpu-dx11 (uwp branch)
 wgpu = { path = "../../third_party/wgpu-dx11/wgpu" }
@@ -71,3 +72,7 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.proc-macro2]
 opt-level = 3
+# rustc 1.99.1 / LLVM 23.1.1 hits SmallVector capacity overflow on horizon-client-render
+# at opt-level = 3, 2 (even with vectorizers disabled), and "s"; opt-level = "z" builds cleanly.
+[profile.release.package.horizon-client-render]
+opt-level = "z"

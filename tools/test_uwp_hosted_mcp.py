@@ -88,9 +88,12 @@ struct ServerAgent {hold_server:bool}
 struct ServerGame {agent:ServerAgent}
 struct Server;
 impl Server {fn post(&self, f:impl FnOnce(&mut ServerGame)){f(&mut ServerGame{agent:ServerAgent{hold_server:true}})}}
+struct PendingBench { reply: mpsc::Sender<String> }
+impl PendingBench { fn cancel(self, why: &str) { let _ = self.reply.send(json!({ "error": why, "cancelled": true }).to_string()); } }
+struct PendingScreenshot { reply: mpsc::Sender<String> }
 #[derive(Default)] struct Game<'a> {
  settings:Settings,pending_save:Option<()>,agent:Agent,ui_wait:UiWait,flight:Option<()>,
- pending_bench:Option<(Instant,mpsc::Sender<String>,bool)>,pending_screenshot:Option<mpsc::Sender<String>>,
+ pending_bench:Option<PendingBench>,pending_screenshot:Option<PendingScreenshot>,
  renderer:Option<Renderer>,keys:Keys,physical_keys:HashSet<KeyCode>,integrated:Option<Server>,
  pending_mcp_screenshot:bool,mcp_agent_raw_keys:HashSet<KeyCode>,mcp_real_raw_keys:HashSet<KeyCode>,
  mcp_agent_mouse_buttons:HashSet<MouseButton>,physical_buttons:HashSet<MouseButton>,
@@ -168,8 +171,8 @@ fn enqueue(line:&str,revoked:bool)->mpsc::Receiver<String> {
  let mut game=setup();game.agent.active=true;game.flight=Some(());game.physical_keys.extend([KeyCode::KeyA,KeyCode::KeyB]);
  game.renderer=Some(Renderer{screenshot:Some(())});
  let (waiting,ui)=request("ui");game.ui_wait.waiting.push(waiting);
- let (reply,bench)=mpsc::channel();game.pending_bench=Some((Instant::now(),reply,false));
- let (reply,screenshot)=mpsc::channel();game.pending_screenshot=Some(reply);
+ let (reply,bench)=mpsc::channel();game.pending_bench=Some(PendingBench{reply});
+ let (reply,screenshot)=mpsc::channel();game.pending_screenshot=Some(PendingScreenshot{reply});
  let request=enqueue("status",true);game.poll_hosted_control(&Events);
  assert!(game.answered.is_empty());assert!(!game.agent.active);assert!(game.flight.is_none());
  assert!(game.renderer.unwrap().screenshot.is_none());assert_eq!(game.physical_keys,HashSet::from([KeyCode::KeyB]));

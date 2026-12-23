@@ -26,7 +26,7 @@ def harness(source):
     resumed = method(source, "pub(super) fn resumed(")
     # Only GPU/window construction is excluded. Keep the exact lifecycle tail.
     resumed = resumed[resumed.index("        self.window = Some(window);") :]
-    wait = method(source, "pub(super) fn about_to_wait(")
+    wait = method(source, "pub(super) fn about_to_wait(").replace("super::graphics_tuning::", "graphics_tuning::")
     retry = method(source, "fn waiting_for_boot_frame(")
     draw = method(source, "pub(super) fn draw(")
     return r'''
@@ -54,18 +54,23 @@ impl Rotation { fn update(&self,_:f32,_:f32)->f32 {0.0} }
 struct Menu { pending:Option<()> }
 impl Menu { fn frame_drawn(&self,_:(f32,f32)) {} }
 mod horizon_threads { pub fn stop_requests() -> usize { 0 } }
-enum ControlFlow { Poll }
+mod graphics_tuning {
+    use super::*;
+    pub fn ready_at_title(_: &(), _: &Settings) {}
+    pub fn title_redraw() -> Option<(bool, Instant)> { None }
+}
+enum ControlFlow { Poll, WaitUntil(Instant) }
 struct ActiveEventLoop;
 impl ActiveEventLoop { fn exit(&self) {} fn set_control_flow(&self, _: ControlFlow) {} }
 struct Window { redraw: Cell<bool> }
 impl Window { fn request_redraw(&self) { self.redraw.set(true); } }
-struct Options { offscreen: bool }
+struct Options { offscreen: bool, benchmark: Option<()> }
 struct Loading {
     window: Option<Rc<Window>>, error: Option<()>, options: Option<Options>,
     queued_ui: bool, queued_done: bool, gui:Option<()>, ready: bool,
     shown:bool, boot_frame_started:Option<Instant>, renderer:Option<Renderer>,
     settings:Settings, menu:Menu, started:Instant, panorama_rotation:Rotation,
-    title_drawn:bool,
+    title_drawn:bool, vanilla_root:(),
     events: RefCell<Vec<&'static str>>,
 }
 impl Loading {
@@ -97,11 +102,11 @@ impl Loading {
 }
 fn loading(ui: bool, done: bool) -> Loading {
     REVEALS.with(|c|c.set(0));
-    Loading { window: None, error: None, options: Some(Options { offscreen:false }),
+    Loading { window: None, error: None, options: Some(Options { offscreen:false, benchmark:None }),
         queued_ui:ui, queued_done:done, gui:None, ready:false, shown:false,
         boot_frame_started:None, renderer:Some(Renderer {config:Config {width:1280,height:720},outcomes:VecDeque::new()}),
         settings:Settings {file:File}, menu:Menu {pending:None}, started:Instant::now(),
-        panorama_rotation:Rotation, title_drawn:false, events:RefCell::new(Vec::new()) }
+        panorama_rotation:Rotation, title_drawn:false, vanilla_root:(), events:RefCell::new(Vec::new()) }
 }
 fn resume_and_wait(l: &mut Loading) {
     let window=Rc::new(Window { redraw:Cell::new(false) });
