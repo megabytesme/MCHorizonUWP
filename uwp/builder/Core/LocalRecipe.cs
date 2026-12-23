@@ -180,11 +180,12 @@ public static class LocalRecipe
         var file = new FileInfo(Path.Combine(root, "horizon-resources.json"));
         if (!file.Exists || file.Length > 1024 * 1024) throw new InvalidDataException("Select prepared resources with a valid Horizon manifest.");
         using var document = JsonDocument.Parse(File.ReadAllBytes(file.FullName));
-        if (!document.RootElement.TryGetProperty("minecraft", out var version) || version.ValueKind != JsonValueKind.String || version.GetString() != MinecraftVersion)
-            throw new InvalidDataException("The selected resources are not for Minecraft 26.3.");
+        var expectedMinecraft = NightlyUwp.MinecraftVersionFor(upstreamCommit);
+        if (!document.RootElement.TryGetProperty("minecraft", out var version) || version.ValueKind != JsonValueKind.String || version.GetString() != expectedMinecraft)
+            throw new InvalidDataException($"The selected resources are not for Minecraft {expectedMinecraft}.");
         if (!NightlyUwp.Matches(upstreamCommit)) return;
 
-        const string refreshMessage = "Prepare Minecraft resources with horizon-prepare from Horizon Nightly 2026-11-18 before building this release.";
+        var refreshMessage = $"Prepare Minecraft resources with horizon-prepare from Horizon Nightly {NightlyUwp.Date(upstreamCommit!)} before building this release.";
         if (!document.RootElement.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.Number ||
             !schema.TryGetInt32(out var schemaVersion) || schemaVersion != NightlyUwp.ResourceSchema)
             throw new InvalidDataException(refreshMessage);
@@ -192,9 +193,10 @@ public static class LocalRecipe
         if (!stamp.Exists || stamp.Length > 1024 || !File.Exists(Path.Combine(root, "block-behaviours.json")))
             throw new InvalidDataException(refreshMessage);
         using var preparation = JsonDocument.Parse(File.ReadAllBytes(stamp.FullName));
+        var expectedOutputVersion = NightlyUwp.PrepareOutputVersionFor(upstreamCommit);
         if (preparation.RootElement.ValueKind != JsonValueKind.Object ||
             !preparation.RootElement.TryGetProperty("output_version", out var output) || output.ValueKind != JsonValueKind.Number ||
-            !output.TryGetInt32(out var outputVersion) || outputVersion != NightlyUwp.PrepareOutputVersion)
+            !output.TryGetInt32(out var outputVersion) || outputVersion != expectedOutputVersion)
             throw new InvalidDataException(refreshMessage);
     }
 

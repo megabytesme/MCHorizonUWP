@@ -27,7 +27,8 @@ public static class MinecraftAssetPreparation
         LocalBuildRunner.ValidatePreparedRelease(release, selection);
         var source = Path.GetFullPath(release.SourceDirectory);
         var workspace = Directory.GetParent(source)?.FullName ?? throw new InvalidOperationException("The release workspace is invalid.");
-        var privateData = MinecraftAssetPrefetcher.CacheRoot;
+        var minecraftVersion = NightlyUwp.MinecraftVersionFor(release.Patch.UpstreamCommit);
+        var privateData = MinecraftAssetPrefetcher.CacheRootFor(minecraftVersion);
         await MinecraftAssetPrefetcher.PrefetchAsync(source, ownershipVerified, minecraftDirectory, progress,
             cancellationToken, confirmInsufficientSpace: confirmInsufficientSpace);
         var tool = await StageHelperAsync(source, workspace, progress);
@@ -79,7 +80,7 @@ public static class MinecraftAssetPreparation
             var lastLine = error.Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Trim();
             throw new InvalidOperationException("Minecraft resource preparation failed." + (string.IsNullOrWhiteSpace(lastLine) ? "" : " " + lastLine));
         }
-        var resources = Path.Combine(source, ".local", "horizon-client", LocalRecipe.MinecraftVersion);
+        var resources = Path.Combine(source, ".local", "horizon-client", minecraftVersion);
         LocalRecipe.ValidateResources(resources, release.Patch.UpstreamCommit);
         return resources;
     }

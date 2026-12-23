@@ -17,6 +17,15 @@ NIGHTLY_UPSTREAM = "0b14f8acfd97fa2c750e42795249dcc981178ca4"
 NIGHTLY_UPSTREAM_ARCHIVE_SHA256 = "1a73fb817549e9b0ec8870b8aec7efd1ea4e274e8be7563411c053aee6ad48ef"
 NOV20_UPSTREAM = "0a875da91dbb0fdcb7ba8c42c11341aa229af51a"
 NOV20_UPSTREAM_ARCHIVE_SHA256 = "abd6a91c41407522f9b0ec43d16555f46cd76832625645658bee57e2ab49da3d"
+DEC20_UPSTREAM = "c666da0ce8ba97d5542e9d321d40f9df10455e29"
+DEC20_PATCH = "0.1.20"
+DEC20_CLIENT = "0.2.0"
+DEC20_PATCHES = (DEC20_PATCH,)
+DEC23_UPSTREAM = "02ad9d395efdaf57fb65793063ca027f51be1ee9"
+DEC23_PATCH = "0.2.0"
+DEC23_CLIENT = "0.2.0"
+DEC23_WGPU_ARCHIVE_SHA256 = "be6900fe496c0e0a9dcdfff11ce817f282ba97d9d2d55eeb589639063e672828"
+DEC23_PATCHES = (DEC23_PATCH,)
 LEGACY_NARRATOR_UPSTREAM = "e797c725ad99ef311db216de7f41a2e6593353db"
 LEGACY_NARRATOR_PATCH_PATH = "patches/main-2026-11-09/horizon-uwp-0.1.5.patch"
 NOV20_INITIAL_PATCH = "0.1.13"
@@ -46,6 +55,8 @@ NIGHTLY_RECIPES = {
     CLASSIC_PACK_GUARD_PATCH: ("0.1.18", "1.0.10"),
     GRAPHICS_COMPATIBILITY_PATCH: ("0.1.18", "1.0.10"),
     NARRATOR_PATCH: ("0.1.19", "1.0.10"),
+    DEC20_PATCH: (DEC20_CLIENT, "1.1.0"),
+    DEC23_PATCH: (DEC23_CLIENT, "1.1.0"),
 }
 WASMTIME_ARCHIVE_SHA256 = "9e32e3ce9a15d2ddedfeae38437a4fe52ed9c59ac878e3131e5a840068faf44e"
 WASM_STANDARD_LIBRARY_SHA256 = "123d39c44516ea2fed47f9a8099b5a96e35a675cf802a7e9aa4d149cb781296b"
@@ -81,6 +92,8 @@ PATCH_PATHS = {
     CLASSIC_PACK_GUARD_PATCH: "patches/nightly-2026-11-20/horizon-uwp-0.1.17.patch",
     GRAPHICS_COMPATIBILITY_PATCH: "patches/nightly-2026-11-20/horizon-uwp-0.1.18.patch",
     NARRATOR_PATCH: "patches/nightly-2026-11-20/horizon-uwp-0.1.19.patch",
+    DEC20_PATCH: "patches/nightly-2026-12-20/horizon-uwp-0.1.20.patch",
+    DEC23_PATCH: "patches/nightly-2026-12-23/horizon-uwp-0.2.0.patch",
 }
 REPOSITORY = "https://github.com/megabytesme/MCHorizonUWP"
 
@@ -158,7 +171,7 @@ def verify_narrator_host_kit(root):
                 raise ValueError(f"Prebuilt host is missing screenshot publication: {architecture}/{filename}")
 
 
-def client_archive(revision, host_artifacts=None, wgpu_archive=None, wasm_inputs=(), fixed_wgpu=False, hdr_wgpu=False, narrator=False):
+def client_archive(revision, host_artifacts=None, wgpu_archive=None, wasm_inputs=(), fixed_wgpu=False, hdr_wgpu=False, narrator=False, baked_wgpu_31=False):
     archive = git("archive", "--format=tar", revision, "uwp", "LICENSE", "THIRD_PARTY_NOTICES.md")
     output = io.BytesIO()
     with tarfile.open(fileobj=io.BytesIO(archive)) as source, zipfile.ZipFile(
@@ -178,29 +191,35 @@ def client_archive(revision, host_artifacts=None, wgpu_archive=None, wasm_inputs
             result.writestr(item, source.extractfile(entry).read())
         if wgpu_archive is not None:
             wgpu_zip = wgpu_archive.read_bytes()
-            expected = FIXED_WGPU_ARCHIVE_SHA256 if fixed_wgpu else WGPU_ARCHIVE_SHA256
-            if digest(wgpu_zip) != expected:
-                raise ValueError("The Nightly wgpu archive does not match its pinned SHA-256")
-            wgpu_inputs = [("wgpu.zip", wgpu_zip)]
-            if not fixed_wgpu:
-                wgpu_patch = git("show", f"{revision}:{WGPU_PATCH_PATH}")
-                if digest(wgpu_patch) != WGPU_PATCH_SHA256:
-                    raise ValueError("The Nightly wgpu patch does not match its pinned SHA-256")
-                wgpu_inputs.append(("reuse-upload-buffer-shadow.patch", wgpu_patch))
-            if hdr_wgpu:
-                hdr_patch = git("show", f"{revision}:{HDR_WGPU_PATCH_PATH}")
-                if digest(hdr_patch) != HDR_WGPU_PATCH_SHA256:
-                    raise ValueError("The HDR wgpu patch does not match its pinned SHA-256")
-                wgpu_inputs.append(("dx12-uwp-hdr-surface.patch", hdr_patch))
-            if narrator:
-                arm_wgpu_patch = git("show", f"{revision}:{ARM_LUMIA_WGPU_PATCH_PATH}")
-                if digest(arm_wgpu_patch) != ARM_LUMIA_WGPU_PATCH_SHA256:
-                    raise ValueError("The ARM32 Lumia wgpu patch does not match its pinned SHA-256")
-                wgpu_inputs.append(("arm32-lumia-g1-g2-g3.patch", arm_wgpu_patch))
-                arm_horizon_patch = git("show", f"{revision}:{ARM_LUMIA_HORIZON_PATCH_PATH}")
-                if digest(arm_horizon_patch) != ARM_LUMIA_HORIZON_PATCH_SHA256:
-                    raise ValueError("The ARM32 Lumia Horizon patch does not match its pinned SHA-256")
-                wgpu_inputs.append(("arm32-lumia-g2-g5.patch", arm_horizon_patch))
+            if baked_wgpu_31:
+                if digest(wgpu_zip) != DEC23_WGPU_ARCHIVE_SHA256:
+                    raise ValueError("The 26.4.1 wgpu-dx11 31.0.1 archive does not match its pinned SHA-256")
+                # dx12-uwp-hdr-surface and dx12-uwp-hdr-recovery are already baked into wgpu-dx11-31.0.1.zip.
+                wgpu_inputs = [("wgpu.zip", wgpu_zip)]
+            else:
+                expected = FIXED_WGPU_ARCHIVE_SHA256 if fixed_wgpu else WGPU_ARCHIVE_SHA256
+                if digest(wgpu_zip) != expected:
+                    raise ValueError("The Nightly wgpu archive does not match its pinned SHA-256")
+                wgpu_inputs = [("wgpu.zip", wgpu_zip)]
+                if not fixed_wgpu:
+                    wgpu_patch = git("show", f"{revision}:{WGPU_PATCH_PATH}")
+                    if digest(wgpu_patch) != WGPU_PATCH_SHA256:
+                        raise ValueError("The Nightly wgpu patch does not match its pinned SHA-256")
+                    wgpu_inputs.append(("reuse-upload-buffer-shadow.patch", wgpu_patch))
+                if hdr_wgpu:
+                    hdr_patch = git("show", f"{revision}:{HDR_WGPU_PATCH_PATH}")
+                    if digest(hdr_patch) != HDR_WGPU_PATCH_SHA256:
+                        raise ValueError("The HDR wgpu patch does not match its pinned SHA-256")
+                    wgpu_inputs.append(("dx12-uwp-hdr-surface.patch", hdr_patch))
+                if narrator:
+                    arm_wgpu_patch = git("show", f"{revision}:{ARM_LUMIA_WGPU_PATCH_PATH}")
+                    if digest(arm_wgpu_patch) != ARM_LUMIA_WGPU_PATCH_SHA256:
+                        raise ValueError("The ARM32 Lumia wgpu patch does not match its pinned SHA-256")
+                    wgpu_inputs.append(("arm32-lumia-g1-g2-g3.patch", arm_wgpu_patch))
+                    arm_horizon_patch = git("show", f"{revision}:{ARM_LUMIA_HORIZON_PATCH_PATH}")
+                    if digest(arm_horizon_patch) != ARM_LUMIA_HORIZON_PATCH_SHA256:
+                        raise ValueError("The ARM32 Lumia Horizon patch does not match its pinned SHA-256")
+                    wgpu_inputs.append(("arm32-lumia-g2-g5.patch", arm_horizon_patch))
             for name, data in wgpu_inputs:
                 item = zipfile.ZipInfo(f"uwp/wgpu-dx11/{name}", (1980, 1, 1, 0, 0, 0))
                 item.external_attr = 0o100644 << 16
@@ -270,8 +289,10 @@ def main():
         parser.error("The November 9 narrator source requires patch version 0.1.5")
     nightly = None if legacy_narrator else NIGHTLY_RECIPES.get(args.patch_version)
     nov20 = args.patch_version in NOV20_PATCHES
-    nightly_source = NOV20_UPSTREAM if nov20 else NIGHTLY_UPSTREAM
-    nightly_archive_hash = NOV20_UPSTREAM_ARCHIVE_SHA256 if nov20 else NIGHTLY_UPSTREAM_ARCHIVE_SHA256
+    dec20 = args.patch_version in DEC20_PATCHES
+    dec23 = args.patch_version in DEC23_PATCHES
+    nightly_source = DEC23_UPSTREAM if dec23 else DEC20_UPSTREAM if dec20 else NOV20_UPSTREAM if nov20 else NIGHTLY_UPSTREAM
+    nightly_archive_hash = None if (dec23 or dec20) else (NOV20_UPSTREAM_ARCHIVE_SHA256 if nov20 else NIGHTLY_UPSTREAM_ARCHIVE_SHA256)
     default_upstream = nightly_source if nightly else UPSTREAM
     if legacy_narrator:
         default_upstream = LEGACY_NARRATOR_UPSTREAM
@@ -299,7 +320,7 @@ def main():
                              f"client {default_client} and Builder {default_builder}")
         if not args.patch_only and args.wgpu_archive is None:
             raise ValueError("Preparing a Nightly client requires --wgpu-archive")
-    elif (args.wgpu_archive is not None or upstream_commit in (NIGHTLY_UPSTREAM, NOV20_UPSTREAM)
+    elif (args.wgpu_archive is not None or upstream_commit in (NIGHTLY_UPSTREAM, NOV20_UPSTREAM, DEC20_UPSTREAM, DEC23_UPSTREAM)
           or client_version == NOV20_INITIAL_RECIPE[0]
           or any(client_version == client for client, _ in NIGHTLY_RECIPES.values())):
         raise ValueError("The Nightly source, client and wgpu inputs require a Nightly patch")
@@ -331,11 +352,12 @@ def main():
     client = None if args.patch_only else client_archive(
         revision, args.host_artifacts, args.wgpu_archive, wasm_inputs,
         fixed_wgpu=args.patch_version in FIXED_WGPU_PATCH_VERSIONS,
-        hdr_wgpu=args.patch_version in HDR_PATCHES, narrator=args.patch_version == NARRATOR_PATCH
+        hdr_wgpu=args.patch_version in HDR_PATCHES, narrator=args.patch_version == NARRATOR_PATCH,
+        baked_wgpu_31=(dec23 or dec20)
     )
     verify_upstream(args.upstream_archive, args.upstream_repo, upstream_commit)
     upstream_hash = digest(args.upstream_archive.read_bytes())
-    if nightly and upstream_hash != nightly_archive_hash:
+    if nightly and nightly_archive_hash is not None and upstream_hash != nightly_archive_hash:
         raise ValueError("Nightly release inputs require the verified GitHub codeload ZIP")
     catalog = json.loads(args.catalog_input.read_text(encoding="utf-8"))
     if catalog.get("schema_version") != 1:

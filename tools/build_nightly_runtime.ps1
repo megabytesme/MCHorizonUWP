@@ -189,6 +189,8 @@ $env:__CARGO_TESTS_ONLY_SRC_ROOT = Join-Path $rustSource 'library'
 $date = switch ($UpstreamCommit) {
     '0b14f8acfd97fa2c750e42795249dcc981178ca4' { '2026-11-18' }
     '0a875da91dbb0fdcb7ba8c42c11341aa229af51a' { '2026-11-20' }
+    'c666da0ce8ba97d5542e9d321d40f9df10455e29' { '2026-12-20' }
+    '02ad9d395efdaf57fb65793063ca027f51be1ee9' { '2026-12-23' }
     default { throw 'Choose an upstream commit pinned by this development script.' }
 }
 $shortCommit = $UpstreamCommit.Substring(0, 7)

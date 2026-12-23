@@ -44,32 +44,42 @@ public static class SourceAssembler
         }
         if (NightlyUwp.Matches(upstreamCommit))
         {
-            var fixedWgpu = NightlyUwp.UsesFixedWgpu(clientVersion);
-            await StageNightlyWgpuAsync(root, Path.Combine(bundle, "wgpu.zip"),
-                NightlyUwp.UsesHdrWgpu(clientVersion) ? Path.Combine(bundle, "dx12-uwp-hdr-surface.patch") :
-                    fixedWgpu ? null : Path.Combine(bundle, "reuse-upload-buffer-shadow.patch"), git,
-                fixedWgpu ? NightlyUwp.FixedWgpuArchiveHash : NightlyUwp.WgpuArchiveHash,
-                NightlyUwp.UsesHdrWgpu(clientVersion) ? NightlyUwp.HdrWgpuPatchHash : NightlyUwp.WgpuPatchHash);
-            if (hdrRecoveryRecipe)
+            if (NightlyUwp.UsesBakedWgpu31(clientVersion))
             {
-                var destination = Path.Combine(root, "third_party", "wgpu-dx11");
-                await ApplyPatchAsync(git, destination, nativeRecovery, check: true);
-                await ApplyPatchAsync(git, destination, nativeRecovery, check: false);
+                // wgpu-dx11 31.0.1 has dx12-uwp-hdr-surface and dx12-uwp-hdr-recovery baked in;
+                // do not double-apply the 30.0.1 patches.
+                await StageNightlyWgpuAsync(root, Path.Combine(bundle, "wgpu.zip"), null, git,
+                    NightlyUwp.December23WgpuArchiveHash);
             }
-            var armLumiaHorizonPatch = Path.Combine(bundle, "arm32-lumia-g2-g5.patch");
-            if (File.Exists(armLumiaHorizonPatch))
+            else
             {
-                await VerifyAsync(armLumiaHorizonPatch, NightlyUwp.ArmLumiaHorizonPatchHash);
-                await ApplyPatchAsync(git, root, armLumiaHorizonPatch, check: true);
-                await ApplyPatchAsync(git, root, armLumiaHorizonPatch, check: false);
-            }
-            var armLumiaWgpuPatch = Path.Combine(bundle, "arm32-lumia-g1-g2-g3.patch");
-            if (File.Exists(armLumiaWgpuPatch))
-            {
-                await VerifyAsync(armLumiaWgpuPatch, NightlyUwp.ArmLumiaWgpuPatchHash);
-                var destination = Path.Combine(root, "third_party", "wgpu-dx11");
-                await ApplyPatchAsync(git, destination, armLumiaWgpuPatch, check: true);
-                await ApplyPatchAsync(git, destination, armLumiaWgpuPatch, check: false);
+                var fixedWgpu = NightlyUwp.UsesFixedWgpu(clientVersion);
+                await StageNightlyWgpuAsync(root, Path.Combine(bundle, "wgpu.zip"),
+                    NightlyUwp.UsesHdrWgpu(clientVersion) ? Path.Combine(bundle, "dx12-uwp-hdr-surface.patch") :
+                        fixedWgpu ? null : Path.Combine(bundle, "reuse-upload-buffer-shadow.patch"), git,
+                    fixedWgpu ? NightlyUwp.FixedWgpuArchiveHash : NightlyUwp.WgpuArchiveHash,
+                    NightlyUwp.UsesHdrWgpu(clientVersion) ? NightlyUwp.HdrWgpuPatchHash : NightlyUwp.WgpuPatchHash);
+                if (hdrRecoveryRecipe)
+                {
+                    var destination = Path.Combine(root, "third_party", "wgpu-dx11");
+                    await ApplyPatchAsync(git, destination, nativeRecovery, check: true);
+                    await ApplyPatchAsync(git, destination, nativeRecovery, check: false);
+                }
+                var armLumiaHorizonPatch = Path.Combine(bundle, "arm32-lumia-g2-g5.patch");
+                if (File.Exists(armLumiaHorizonPatch))
+                {
+                    await VerifyAsync(armLumiaHorizonPatch, NightlyUwp.ArmLumiaHorizonPatchHash);
+                    await ApplyPatchAsync(git, root, armLumiaHorizonPatch, check: true);
+                    await ApplyPatchAsync(git, root, armLumiaHorizonPatch, check: false);
+                }
+                var armLumiaWgpuPatch = Path.Combine(bundle, "arm32-lumia-g1-g2-g3.patch");
+                if (File.Exists(armLumiaWgpuPatch))
+                {
+                    await VerifyAsync(armLumiaWgpuPatch, NightlyUwp.ArmLumiaWgpuPatchHash);
+                    var destination = Path.Combine(root, "third_party", "wgpu-dx11");
+                    await ApplyPatchAsync(git, destination, armLumiaWgpuPatch, check: true);
+                    await ApplyPatchAsync(git, destination, armLumiaWgpuPatch, check: false);
+                }
             }
         }
     }

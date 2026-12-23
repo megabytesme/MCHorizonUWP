@@ -4,10 +4,11 @@ using System.Text.Json;
 
 namespace Horizon.Builder.Core;
 
-/// <summary>Reuses or downloads the pinned 26.3 client and assets before build tools are ready.</summary>
+/// <summary>Reuses or downloads the pinned Minecraft client and assets before build tools are ready.</summary>
 internal static class MinecraftAssetPrefetcher
 {
-    private const string Version = "26.3";
+    private const string DefaultVersion = "26.3";
+    private static readonly string[] SupportedVersions = ["26.3", "26.4.1"];
     private const int MaxFileBytes = 256 * 1024 * 1024;
     private static readonly string[] AllowedHosts = ["piston-meta.mojang.com", "piston-data.mojang.com", "resources.download.minecraft.net"];
     private static readonly HttpClient Http = new(new SocketsHttpHandler { AllowAutoRedirect = false })
@@ -18,8 +19,11 @@ internal static class MinecraftAssetPrefetcher
     internal sealed record Result(string MinecraftDirectory, int LocalFilesReused, int NetworkFilesFetched, long BytesFetched);
     private sealed record Asset(string Url, string Sha1, long? Size, string Destination);
 
-    internal static string CacheRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MCHorizonUWP", "Assets", Version);
+    internal static string CacheRoot => CacheRootFor(DefaultVersion);
+
+    internal static string CacheRootFor(string version) => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "MCHorizonUWP", "Assets", SafeSegment(version));
 
     internal static async Task<Result> PrefetchAsync(string source, bool ownershipVerified, string? selectedMinecraftDirectory,
         IProgress<string>? progress = null, CancellationToken cancellationToken = default, HttpMessageHandler? testHandler = null,
@@ -30,22 +34,24 @@ internal static class MinecraftAssetPrefetcher
         var lockPath = Path.Combine(Path.GetFullPath(source), "research-lock.json");
         using var lockJson = JsonDocument.Parse(await File.ReadAllBytesAsync(lockPath, cancellationToken));
         var minecraft = lockJson.RootElement.GetProperty("minecraft");
-        if (minecraft.GetProperty("version").GetString() != Version) throw new InvalidDataException("The selected source does not pin Minecraft 26.3.");
+        var version = minecraft.GetProperty("version").GetString();
+        if (version is null || !SupportedVersions.Contains(version, StringComparer.Ordinal))
+            throw new InvalidDataException($"The selected source pins unsupported Minecraft version '{version}'.");
         var manifestSha1 = RequiredHash(minecraft, "manifest_sha1");
         var clientSha1 = RequiredHash(minecraft, "client_sha1");
-        var cacheRoot = testCacheRoot ?? CacheRoot;
+        var cacheRoot = testCacheRoot ?? CacheRootFor(version);
         var gameDirectory = Path.Combine(cacheRoot, "minecraft");
         var cacheDrive = Path.GetPathRoot(cacheRoot) ?? throw new InvalidOperationException("The Minecraft asset cache path is invalid.");
 
         var http = testHandler is null ? Http : new HttpClient(testHandler) { Timeout = TimeSpan.FromMinutes(5), MaxResponseContentBufferSize = MaxFileBytes };
         try
         {
-            progress?.Report("Checking Mojang's pinned Minecraft 26.3 metadata.");
-            var metadataUrl = $"https://piston-meta.mojang.com/v1/packages/{manifestSha1}/{Version}.json";
+            progress?.Report($"Checking Mojang's pinned Minecraft {version} metadata.");
+            var metadataUrl = $"https://piston-meta.mojang.com/v1/packages/{manifestSha1}/{version}.json";
             var metadata = await GetBytesAsync(http, metadataUrl, cancellationToken);
             VerifyBytes(metadata, manifestSha1, null, "Minecraft version metadata");
-            var versionDirectory = Path.Combine(gameDirectory, "versions", Version);
-            var versionMetadataPath = Path.Combine(versionDirectory, Version + ".json");
+            var versionDirectory = Path.Combine(gameDirectory, "versions", version);
+            var versionMetadataPath = Path.Combine(versionDirectory, version + ".json");
             using var manifest = JsonDocument.Parse(metadata);
             var root = manifest.RootElement;
             var assetIndex = root.GetProperty("assetIndex");
@@ -53,7 +59,7 @@ internal static class MinecraftAssetPrefetcher
             var assetIndexSha1 = RequiredHash(assetIndex, "sha1");
             // The pinned version metadata is itself SHA-1 verified against research-lock.json.
             // It is therefore authoritative for the asset index hash, including when Mojang
-            // republishes the same 26.3 version with a newer index than the source lock knew.
+            // republishes the same version with a newer index than the source lock knew.
             // Verify the index against that hash below, then verify each downloaded object.
             progress?.Report("Verifying the asset index listed by the pinned Minecraft version metadata.");
             var assetIndexUrl = RequiredString(assetIndex, "url");
@@ -62,12 +68,12 @@ internal static class MinecraftAssetPrefetcher
             var indexPath = Path.Combine(gameDirectory, "assets", "indexes", assetIndexId + ".json");
             using var index = JsonDocument.Parse(assetIndexBytes);
 
-            var localRoots = FindLocalMinecraftRoots(selectedMinecraftDirectory);
+            var localRoots = FindLocalMinecraftRoots(selectedMinecraftDirectory, version);
             var client = root.GetProperty("downloads").GetProperty("client");
             string? localClient = null;
             foreach (var localRoot in localRoots)
             {
-                var candidate = Path.Combine(localRoot, "versions", Version, Version + ".jar");
+                var candidate = Path.Combine(localRoot, "versions", version, version + ".jar");
                 if (await MatchesAsync(candidate, clientSha1, OptionalSize(client), cancellationToken))
                 {
                     localClient = candidate;
@@ -76,7 +82,7 @@ internal static class MinecraftAssetPrefetcher
             }
             var files = new List<Asset>
             {
-                new(RequiredString(client, "url"), clientSha1, OptionalSize(client), Path.Combine(versionDirectory, Version + ".jar"))
+                new(RequiredString(client, "url"), clientSha1, OptionalSize(client), Path.Combine(versionDirectory, version + ".jar"))
             };
 
             var objects = index.RootElement.GetProperty("objects").EnumerateObject();
@@ -108,7 +114,7 @@ internal static class MinecraftAssetPrefetcher
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (await MatchesAsync(file.Destination, file.Sha1, file.Size, cancellationToken)) { alreadyCached++; continue; }
-                var isClient = file.Destination.EndsWith(Version + ".jar", StringComparison.OrdinalIgnoreCase);
+                var isClient = file.Destination.EndsWith(version + ".jar", StringComparison.OrdinalIgnoreCase);
                 var localCopy = isClient
                     ? localClient is not null && await MatchesAsync(localClient, file.Sha1, file.Size, cancellationToken) ? localClient : null
                     : await FindLocalAssetAsync(localRoots, objectsRoot, file, cancellationToken);
@@ -139,7 +145,7 @@ internal static class MinecraftAssetPrefetcher
             var errors = new ConcurrentQueue<Exception>();
             var queue = new ConcurrentQueue<Asset>(pending);
             var lastProgress = Environment.TickCount64;
-            progress?.Report($"Minecraft 26.3 assets: reusing {localReused} local files; downloading {pending.Count} of {total}.");
+            progress?.Report($"Minecraft {version} assets: reusing {localReused} local files; downloading {pending.Count} of {total}.");
             var workers = Enumerable.Range(0, Math.Min(8, Math.Max(1, pending.Count))).Select(async _ =>
             {
                 while (queue.TryDequeue(out var file))
@@ -159,7 +165,7 @@ internal static class MinecraftAssetPrefetcher
                     if (done == total || now - Interlocked.Read(ref lastProgress) >= 1000)
                     {
                         Interlocked.Exchange(ref lastProgress, now);
-                        progress?.Report($"Minecraft 26.3 assets: {done}/{total} files ready; {FormatBytes(Interlocked.Read(ref bytesFetched))} downloaded.");
+                        progress?.Report($"Minecraft {version} assets: {done}/{total} files ready; {FormatBytes(Interlocked.Read(ref bytesFetched))} downloaded.");
                     }
                 }
             }).ToArray();
@@ -170,7 +176,7 @@ internal static class MinecraftAssetPrefetcher
                 var first = errors.TryDequeue(out var error) ? error.Message : "A file could not be verified.";
                 throw new IOException($"{errors.Count + 1} Minecraft asset files could not be prepared. {first}");
             }
-            progress?.Report($"Minecraft 26.3 assets ready ({FormatBytes(Interlocked.Read(ref bytesFetched))} downloaded from Mojang).");
+            progress?.Report($"Minecraft {version} assets ready ({FormatBytes(Interlocked.Read(ref bytesFetched))} downloaded from Mojang).");
             return new(gameDirectory, localReused, pending.Count, Interlocked.Read(ref bytesFetched));
         }
         finally { if (testHandler is not null) http.Dispose(); }
@@ -307,7 +313,7 @@ internal static class MinecraftAssetPrefetcher
             throw new InvalidDataException($"{description} failed its SHA-1 check.");
     }
 
-    private static IReadOnlyList<string> FindLocalMinecraftRoots(string? selected)
+    private static IReadOnlyList<string> FindLocalMinecraftRoots(string? selected, string version)
     {
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         var roots = new List<string>();
@@ -336,7 +342,7 @@ internal static class MinecraftAssetPrefetcher
         var candidates = new List<string>(roots);
         foreach (var root in roots.ToArray())
         {
-            if (File.Exists(Path.Combine(root, "versions", Version, Version + ".jar"))) continue;
+            if (File.Exists(Path.Combine(root, "versions", version, version + ".jar"))) continue;
             var queue = new Queue<(string Path, int Depth)>();
             queue.Enqueue((root, 0));
             var visited = 0;
@@ -352,13 +358,13 @@ internal static class MinecraftAssetPrefetcher
                 {
                     try { if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue; }
                     catch (IOException) { continue; }
-                    if (File.Exists(Path.Combine(child, "versions", Version, Version + ".jar"))) candidates.Add(child);
+                    if (File.Exists(Path.Combine(child, "versions", version, version + ".jar"))) candidates.Add(child);
                     else if (Path.GetFileName(child) is "instances" or "profiles" or "data" or "minecraft" or ".minecraft" || depth < 2)
                         queue.Enqueue((child, depth + 1));
                 }
             }
         }
-        return candidates.Where(path => File.Exists(Path.Combine(path, "versions", Version, Version + ".jar")))
+        return candidates.Where(path => File.Exists(Path.Combine(path, "versions", version, version + ".jar")))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 

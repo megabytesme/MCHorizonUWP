@@ -2145,6 +2145,33 @@ static async Task TestReleaseSource()
             && NightlyUwp.UsesHdrWgpu(NightlyUwp.NarratorClient)
             && NightlyUwp.UsesFixedWgpu(NightlyUwp.NarratorClient),
             "Narrator requires its own client and patch with the November 20 HDR source");
+        Require(NightlyUwp.MatchesRecipe(NightlyUwp.December23Commit, NightlyUwp.December23Patch, NightlyUwp.December23Client)
+            && !NightlyUwp.MatchesRecipe(NightlyUwp.November20Commit, NightlyUwp.December23Patch, NightlyUwp.December23Client)
+            && !NightlyUwp.MatchesRecipe(NightlyUwp.December23Commit, NightlyUwp.NarratorPatch, NightlyUwp.NarratorClient)
+            && NightlyUwp.UsesBakedWgpu31(NightlyUwp.December23Client)
+            && !NightlyUwp.UsesBakedWgpu31(NightlyUwp.NarratorClient)
+            && NightlyUwp.MinecraftVersionFor(NightlyUwp.December23Commit) == "26.4.1"
+            && NightlyUwp.MinecraftVersionFor(NightlyUwp.November20Commit) == "26.3"
+            && NightlyUwp.PrepareOutputVersionFor(NightlyUwp.December23Commit) == 6
+            && NightlyUwp.PrepareOutputVersionFor(NightlyUwp.November20Commit) == 5
+            && NightlyUwp.GameBuildId("x64", NightlyUwp.December23Patch, NightlyUwp.December23Client).EndsWith(NightlyUwp.December23Commit, StringComparison.Ordinal),
+            "26.4.1 (2026-12-23) pins its own source, Minecraft version, output version, and baked wgpu 31.0.1 recipe");
+        Require(NightlyUwp.MatchesRecipe(NightlyUwp.December20Commit, NightlyUwp.December20Patch, NightlyUwp.December20Client)
+            && !NightlyUwp.MatchesRecipe(NightlyUwp.December23Commit, NightlyUwp.December20Patch, NightlyUwp.December20Client)
+            && NightlyUwp.UsesBakedWgpu31(NightlyUwp.December20Client)
+            && NightlyUwp.MinecraftVersionFor(NightlyUwp.December20Commit) == "26.3"
+            && NightlyUwp.PrepareOutputVersionFor(NightlyUwp.December20Commit) == 5
+            && NightlyUwp.LicenseForCommit(NightlyUwp.December20Commit) == "LGPL-3.0-or-later"
+            && NightlyUwp.GameBuildId("x64", NightlyUwp.December20Patch, NightlyUwp.December20Client).EndsWith(NightlyUwp.December20Commit, StringComparison.Ordinal),
+            "26.3 final SDK (2026-12-20, c666da0) pins its own source, Minecraft version, output version, LGPL license, and baked wgpu 31.0.1 recipe");
+        Require(NightlyUwp.LicenseForCommit(LocalRecipe.UpstreamNightlyCommit) == "MIT"
+            && NightlyUwp.LicenseForCommit(NightlyUwp.Patch012Commit) == "MIT"
+            && NightlyUwp.LicenseForCommit(NightlyUwp.MitLastCommit) == "MIT"
+            && NightlyUwp.LicenseForCommit(NightlyUwp.LgplStartCommit) == "LGPL-3.0-or-later"
+            && NightlyUwp.LicenseForCommit(NightlyUwp.UpstreamCommit) == "LGPL-3.0-or-later"
+            && NightlyUwp.LicenseForCommit(NightlyUwp.November20Commit) == "LGPL-3.0-or-later"
+            && NightlyUwp.LicenseForCommit(NightlyUwp.December23Commit) == "LGPL-3.0-or-later",
+            "Horizon license lookup reports MIT for pre-59dff1a36bb commits and LGPL-3.0-or-later from fb1135c6020 onward");
         Require(NightlyUwp.MatchesRecipe(NightlyUwp.November20Commit, "0.1.13", "0.1.14")
             && NightlyUwp.MatchesRecipe(NightlyUwp.November20Commit, "0.1.13", "0.1.15")
             && !NightlyUwp.MatchesRecipe(NightlyUwp.November20Commit, NightlyUwp.November20Patch, "0.1.14")

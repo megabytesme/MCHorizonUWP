@@ -28,6 +28,8 @@ pub struct Stream {
     native: NonNull<c_void>,
     callback: NonNull<Callback>,
 }
+// SAFETY: the native XAudio2 handle is opaque and closed on drop; `Callback::fill` is mutex-guarded.
+unsafe impl Send for Stream {}
 impl Stream {
     pub fn open(fill: impl FnMut(&mut [f32]) + Send + 'static) -> Result<Self, String> {
         let callback = Box::new(Callback {

@@ -24,6 +24,11 @@ FILES = {
     "src/Windows/Win32/System/WindowsProgramming/mod.rs": ("DELAYLOAD_INFO",),
     "src/Windows/Win32/System/Memory/mod.rs": ("MEMORY_BASIC_INFORMATION",),
 }
+VERSION_FILES = {
+    "0.59.0": {
+        "src/Windows/Win32/System/Kernel/mod.rs": ("SLIST_HEADER", "SLIST_HEADER_0"),
+    },
+}
 EXPECTED_COUNTS = {"0.52.0": 3, "0.59.0": 1, "0.60.2": 2, "0.61.2": 2}
 
 
@@ -32,10 +37,10 @@ def find_source(version: str) -> Path | None:
     return candidates[0] if candidates else None
 
 
-def fetch_missing(offline: bool) -> None:
+def fetch_missing(offline: bool, xxhash_version: str = XXHASH_VERSION) -> None:
     missing = [version for version in VERSIONS if find_source(version) is None]
     missing_ureq = offline and not list((CARGO_HOME / "registry" / "src").glob("*/ureq-2.12.1"))
-    missing_xxhash = offline and not list((CARGO_HOME / "registry" / "src").glob(f"*/xxhash-rust-{XXHASH_VERSION}"))
+    missing_xxhash = offline and not list((CARGO_HOME / "registry" / "src").glob(f"*/xxhash-rust-{xxhash_version}"))
     if not missing and not missing_ureq and not missing_xxhash:
         return
     # A scratch manifest lets Cargo download verified crates without changing
@@ -48,7 +53,7 @@ def fetch_missing(offline: bool) -> None:
         manifest += f'{alias} = {{ package = "windows-sys", version = "={version}" }}\n'
     if offline:
         manifest += 'ureq = { version = "=2.12.1", default-features = false }\n'
-        manifest += f'xxhash-rust = {{ version = "={XXHASH_VERSION}", features = ["xxh3"] }}\n'
+        manifest += f'xxhash-rust = {{ version = "={xxhash_version}", features = ["xxh3"] }}\n'
     (scratch / "Cargo.toml").write_text(manifest, encoding="utf-8")
     (scratch / "src").mkdir(exist_ok=True)
     (scratch / "src" / "lib.rs").write_text("", encoding="utf-8")
@@ -61,7 +66,7 @@ def patch_file(source: Path, target: Path, version: str, names: tuple[str, ...])
     for name in names:
         pattern = (
             r'#\[cfg\(target_arch = "x86"\)\]'
-            rf'(?=\n(?:#\[[^\n]*\]\n)*(?:pub struct {name}\b|impl[^\n]*\bfor {name}\b))'
+            rf'(?=\n(?:#\[[^\n]*\]\n)*(?:pub (?:struct|union) {name}\b|impl[^\n]*\bfor {name}\b))'
         )
         result, count = re.subn(pattern, '#[cfg(any(target_arch = "x86", target_arch = "arm"))]', result)
         if count != EXPECTED_COUNTS[version]:
@@ -107,13 +112,13 @@ def prepare_offline_ureq() -> str:
     return f'ureq = {{ path = {json.dumps(target.as_posix())} }}'
 
 
-def prepare_arm32_xxhash() -> str:
+def prepare_arm32_xxhash(version: str = XXHASH_VERSION) -> str:
     """Use xxhash-rust's portable path on ARM32, where its NEON intrinsics are unstable."""
-    candidates = sorted((CARGO_HOME / "registry" / "src").glob(f"*/xxhash-rust-{XXHASH_VERSION}"))
+    candidates = sorted((CARGO_HOME / "registry" / "src").glob(f"*/xxhash-rust-{version}"))
     if not candidates:
-        raise RuntimeError(f"xxhash-rust {XXHASH_VERSION} is not cached; run Cargo fetch first")
+        raise RuntimeError(f"xxhash-rust {version} is not cached; run Cargo fetch first")
     source = candidates[0]
-    target = OUTPUT / f"xxhash-rust-{XXHASH_VERSION}-arm32"
+    target = OUTPUT / f"xxhash-rust-{version}-arm32"
     if not target.exists():
         shutil.copytree(source, target)
     source_manifest = (source / "Cargo.toml").read_text(encoding="utf-8")
@@ -141,9 +146,10 @@ def prepare_arm32_xxhash() -> str:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--offline-arm32", action="store_true", help="Create a separate ARM32-only experimental override that rejects HTTPS")
+    parser.add_argument("--xxhash-version", default=XXHASH_VERSION, help=f"xxhash-rust version to patch for ARM32 (default: {XXHASH_VERSION})")
     args = parser.parse_args()
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    fetch_missing(args.offline_arm32)
+    fetch_missing(args.offline_arm32, args.xxhash_version)
     lines = ["[patch.crates-io]"]
     for version in VERSIONS:
         source = find_source(version)
@@ -152,7 +158,8 @@ def main() -> None:
         target = OUTPUT / f"windows-sys-{version}"
         if not target.exists():
             shutil.copytree(source, target)
-        for relative, names in FILES.items():
+        files = {**FILES, **VERSION_FILES.get(version, {})}
+        for relative, names in files.items():
             patch_file(source / relative, target / relative, version, names)
         alias = "windows-sys-" + version.replace(".", "-")
         lines.append(f'{alias} = {{ package = "windows-sys", path = {json.dumps(target.as_posix())} }}')
@@ -161,7 +168,7 @@ def main() -> None:
     print(f"Prepared ARM32 windows-sys copies. Pass Cargo --config {config}")
     if args.offline_arm32:
         offline_config = OUTPUT / "patches-offline-arm32.toml"
-        offline_config.write_text("\n".join(lines + [prepare_offline_ureq(), prepare_arm32_xxhash()]) + "\n", encoding="utf-8")
+        offline_config.write_text("\n".join(lines + [prepare_offline_ureq(), prepare_arm32_xxhash(args.xxhash_version)]) + "\n", encoding="utf-8")
         print(f"EXPERIMENTAL: HTTPS will fail; use only for ARM32 UWP. Pass Cargo --config {offline_config}")
 
 

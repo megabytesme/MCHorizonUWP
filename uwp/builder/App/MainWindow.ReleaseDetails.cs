@@ -25,7 +25,11 @@ public sealed partial class MainWindow
 
         var nightly = patch.UpstreamCommit.Equals(LocalRecipe.UpstreamNightlyCommit, StringComparison.OrdinalIgnoreCase)
             ? $"Horizon nightly: {LocalRecipe.UpstreamReleaseVersion}\n"
-            : string.Empty;
-        SelectedReleaseDetails.Text = $"{nightly}Horizon commit: {patch.UpstreamCommit}";
+            : NightlyUwp.Matches(patch.UpstreamCommit)
+                ? $"Horizon nightly: {NightlyUwp.Date(patch.UpstreamCommit)}\n"
+                : string.Empty;
+        var minecraft = NightlyUwp.MinecraftVersionFor(patch.UpstreamCommit);
+        var license = NightlyUwp.LicenseForCommit(patch.UpstreamCommit);
+        SelectedReleaseDetails.Text = $"{nightly}Minecraft: {minecraft}\nHorizon license: {license}\nHorizon commit: {patch.UpstreamCommit}";
     }
 }

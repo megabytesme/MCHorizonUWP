@@ -5,6 +5,24 @@ public static class NightlyUwp
     public const string UpstreamCommit = "0b14f8acfd97fa2c750e42795249dcc981178ca4";
     public const string November20Commit = "0a875da91dbb0fdcb7ba8c42c11341aa229af51a";
     public const string November20SourceTag = "nightly-source/2026-11-20-0a875da";
+    public const string December20Commit = "c666da0ce8ba97d5542e9d321d40f9df10455e29";
+    public const string December20SourceTag = "nightly-source/2026-12-20-c666da0";
+    public const string December20Patch = "0.1.20";
+    public const string December20Client = "0.2.0";
+    public const string December20MinecraftVersion = "26.3";
+    internal const int December20PrepareOutputVersion = 5;
+    public const string December23Commit = "02ad9d395efdaf57fb65793063ca027f51be1ee9";
+    public const string December23SourceTag = "nightly-source/2026-12-23-02ad9d3";
+    public const string December23Patch = "0.2.0";
+    public const string December23Client = "0.2.0";
+    public const string December23MinecraftVersion = "26.4.1";
+    internal const int December23PrepareOutputVersion = 6;
+    // Reproducible archive of third_party/wgpu-dx11 (31.0.1) with dx12-uwp-hdr-surface, dx12-uwp-hdr-recovery, and arm32-lumia-g1-g2-g3 baked in.
+    internal const string December23WgpuArchiveHash = "be6900fe496c0e0a9dcdfff11ce817f282ba97d9d2d55eeb589639063e672828";
+    // Upstream commit fb1135c6020 switched Horizon from MIT to LGPL-3.0-or-later (2026-11-15).
+    internal const string MitLastCommit = "59dff1a36bb3a2308f120480e57a2e01c4ba1aae";
+    internal const string LgplStartCommit = "fb1135c6020b09ba8d4645bd70b0a94a405f8ad1";
+    public const string Patch012Commit = "e797c725ad99ef311db216de7f41a2e6593353db";
     public const string November20Patch = "0.1.15";
     public const string HdrPatch = "0.1.16";
     public const string HdrClient = "0.1.18";
@@ -57,10 +75,20 @@ public static class NightlyUwp
     // Local git archive of aa7b65c43ef008d0a92d20fcdf9f10fa0883f157, including the upload-shadow commit.
     internal const string FixedWgpuArchiveHash = "8de8795116083533812728a855144a5f5e229d0562ef07990393bc5124c48c2e";
 
+    public static bool IsDecember20(string? commit) => string.Equals(commit, December20Commit, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsDecember23(string? commit) => string.Equals(commit, December23Commit, StringComparison.OrdinalIgnoreCase);
+
     private static bool IsNovember20(string? commit) => string.Equals(commit, November20Commit, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsNovember20Client(string? client) =>
         client is November20InitialClient or November20RuntimeClient or November20DrsClient or November20Client or HdrClient or NarratorClient;
+
+    private static bool IsDecember20Recipe(string patch, string client) =>
+        (patch, client) is (December20Patch, December20Client);
+
+    private static bool IsDecember23Recipe(string patch, string client) =>
+        (patch, client) is (December23Patch, December23Client);
 
     private static bool IsNovember20Recipe(string patch, string client) =>
         (patch, client) is (November20InitialPatch, November20InitialClient or November20RuntimeClient)
@@ -70,14 +98,31 @@ public static class NightlyUwp
             or (NarratorPatch, NarratorClient);
 
     public static bool Matches(string? commit) =>
-        IsNovember20(commit) || string.Equals(commit, UpstreamCommit, StringComparison.OrdinalIgnoreCase);
+        IsDecember23(commit) || IsDecember20(commit) || IsNovember20(commit) || string.Equals(commit, UpstreamCommit, StringComparison.OrdinalIgnoreCase);
 
-    internal static string Date(string commit) => IsNovember20(commit) ? "2026-11-20" : "2026-11-18";
+    public static string MinecraftVersionFor(string? upstreamCommit) =>
+        IsDecember23(upstreamCommit) ? December23MinecraftVersion : IsDecember20(upstreamCommit) ? December20MinecraftVersion : LocalRecipe.MinecraftVersion;
+
+    public static int PrepareOutputVersionFor(string? upstreamCommit) =>
+        IsDecember23(upstreamCommit) ? December23PrepareOutputVersion : IsDecember20(upstreamCommit) ? December20PrepareOutputVersion : PrepareOutputVersion;
+
+    /// <summary>Returns the upstream Horizon license SPDX identifier for the pinned commit.</summary>
+    public static string LicenseForCommit(string? upstreamCommit)
+    {
+        if (string.Equals(upstreamCommit, LocalRecipe.UpstreamNightlyCommit, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(upstreamCommit, Patch012Commit, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(upstreamCommit, MitLastCommit, StringComparison.OrdinalIgnoreCase))
+            return "MIT";
+        return "LGPL-3.0-or-later";
+    }
+
+    internal static string Date(string commit) =>
+        IsDecember23(commit) ? "2026-12-23" : IsDecember20(commit) ? "2026-12-20" : IsNovember20(commit) ? "2026-11-20" : "2026-11-18";
 
     internal static bool IsClient(string? version) =>
         version is ClientVersion or EmbeddedClientVersion or CodeRuntimeClientVersion
             or LegacyRendererClientVersion or ArmHudClientVersion or MobileControlsClientVersion
-            or FixedWgpuClientVersion or CandidateClientVersion || IsNovember20Client(version);
+            or FixedWgpuClientVersion or CandidateClientVersion or December23Client || IsNovember20Client(version);
 
     public static bool SupportsNativeSource(string patch, string client) =>
         (patch, client) is (EmbeddedPatchVersion, EmbeddedClientVersion)
@@ -87,19 +132,23 @@ public static class NightlyUwp
             or (MobileControlsPatchVersion, MobileControlsClientVersion)
             or (FixedWgpuPatchVersion, FixedWgpuClientVersion)
             or (CandidatePatchVersion, CandidateClientVersion)
-            || IsNovember20Recipe(patch, client);
+            || IsNovember20Recipe(patch, client)
+            || IsDecember20Recipe(patch, client)
+            || IsDecember23Recipe(patch, client);
 
     internal static bool UsesPackagedCodeRuntime(string? client, TargetProfile target) =>
         (client is CodeRuntimeClientVersion or LegacyRendererClientVersion or ArmHudClientVersion
-            or MobileControlsClientVersion or FixedWgpuClientVersion or CandidateClientVersion
+            or MobileControlsClientVersion or FixedWgpuClientVersion or CandidateClientVersion or December23Client
             || IsNovember20Client(client))
             && target is TargetProfile.DesktopX64 or TargetProfile.DesktopX86 or TargetProfile.SurfaceProX;
 
     internal static bool UsesLegacyArm32Wasm(string? client, TargetProfile target) =>
-        IsNovember20Client(client) && target == TargetProfile.WindowsMobile;
+        (IsNovember20Client(client) || client == December23Client) && target == TargetProfile.WindowsMobile;
 
     internal static bool UsesWasmRuntime(string? client, TargetProfile target) =>
         UsesPackagedCodeRuntime(client, target) || UsesLegacyArm32Wasm(client, target);
+
+    internal static bool UsesBakedWgpu31(string? client) => client == December23Client;
 
     internal static bool UsesHdrWgpu(string? client) => client is HdrClient or NarratorClient;
 
@@ -107,15 +156,19 @@ public static class NightlyUwp
         client is FixedWgpuClientVersion or StreamingAudioClientVersion || IsNovember20Client(client);
 
     internal static bool MatchesRecipe(string commit, string patch, string client) =>
-        IsNovember20(commit)
-            ? IsNovember20Recipe(patch, client)
-            : string.Equals(commit, UpstreamCommit, StringComparison.OrdinalIgnoreCase)
-                && ((patch, client) is (PatchVersion, ClientVersion)
-                    || (!IsNovember20Client(client) && SupportsNativeSource(patch, client)));
+        IsDecember23(commit)
+            ? IsDecember23Recipe(patch, client)
+            : IsDecember20(commit)
+                ? IsDecember20Recipe(patch, client)
+                : IsNovember20(commit)
+                    ? IsNovember20Recipe(patch, client)
+                    : string.Equals(commit, UpstreamCommit, StringComparison.OrdinalIgnoreCase)
+                        && ((patch, client) is (PatchVersion, ClientVersion)
+                            || (!IsNovember20Client(client) && client != December23Client && SupportsNativeSource(patch, client)));
 
     internal static string GameBuildId(string architecture, string patch = PatchVersion, string client = ClientVersion)
     {
-        var commit = IsNovember20Client(client) ? November20Commit : UpstreamCommit;
+        var commit = patch == December20Patch ? December20Commit : client == December23Client ? December23Commit : IsNovember20Client(client) ? November20Commit : UpstreamCommit;
         return $"mchorizonuwp-{client}-patch-{patch}-{architecture}-{commit}";
     }
 }

@@ -18,7 +18,7 @@ native-d3d11-readback = ["horizon-client/native-d3d11-readback"]
 native-touch-mod = ["horizon-client/native-touch-mod"]
 native-device-vibration-mod = ["horizon-client/native-device-vibration-mod"]
 uwp-dx11-renderer = ["wgpu/dx11", "horizon-client/uwp-dx11-renderer"]
-uwp-dx12-renderer = ["wgpu/dx12"]
+uwp-dx12-renderer = ["wgpu/dx12", "horizon-client/uwp-dx12-renderer"]
 uwp-audio = ["horizon-client/uwp-audio"]
 uwp-controller = ["horizon-client/uwp-controller"]
 heartbeat = ["horizon-client/heartbeat"]
@@ -42,7 +42,7 @@ horizon-threads = { path = "../../crates/horizon-threads" }
 horizon-account-core = { path = "../../crates/horizon-account-core", optional = true }
 horizon-uwp-https-bridge = { path = "../https-bridge", optional = true }
 horizon-core = { path = "../../crates/horizon-core" }
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "gles", "wgsl"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "gles", "wgsl"] }
 raw-window-handle = "0.6.2"
 
 [patch.crates-io]
@@ -50,9 +50,7 @@ gilrs-core = { path = "../../third_party/gilrs-core" }
 # megabytesme/wgpu-dx11 (uwp branch)
 wgpu = { path = "../../third_party/wgpu-dx11/wgpu" }
 wgpu-core = { path = "../../third_party/wgpu-dx11/wgpu-core" }
-wgpu-core-deps-windows-linux-android = { path = "../../third_party/wgpu-dx11/wgpu-core/platform-deps/windows-linux-android" }
-wgpu-core-deps-apple = { path = "../../third_party/wgpu-dx11/wgpu-core/platform-deps/apple" }
-wgpu-core-deps-emscripten = { path = "../../third_party/wgpu-dx11/wgpu-core/platform-deps/emscripten" }
+wgpu-core-deps-windows = { path = "../../third_party/wgpu-dx11/wgpu-core/platform-deps/windows" }
 wgpu-hal = { path = "../../third_party/wgpu-dx11/wgpu-hal" }
 wgpu-types = { path = "../../third_party/wgpu-dx11/wgpu-types" }
 wgpu-naga-bridge = { path = "../../third_party/wgpu-dx11/wgpu-naga-bridge" }
