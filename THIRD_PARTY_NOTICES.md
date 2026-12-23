@@ -1,5 +1,11 @@
 # Third-party notices
 
+## Horizon upstream licensing
+
+- **MCHorizonUWP original code** (`uwp/builder/`, `uwp/host/`, `tools/`, etc.) remains licensed under the **MIT License** (`LICENSE`).
+- **Pre-`59dff1a36bb` Horizon upstream commits** (including catalog patches `0.1.1` and `0.1.2`) are licensed under the **MIT License** (`LICENSE`).
+- **Horizon upstream commits from `fb1135c6020` (2026-11-15) onward** — including `nightly-2026-11-18` (`0b14f8ac`), `nightly-2026-11-20` (`0a875da9`), and `nightly-2026-12-23` (`02ad9d39`, Minecraft `26.4.1`) — are licensed under **LGPL-3.0-or-later**. Canonical texts are included in `LICENSES/LGPL-3.0.txt` and `LICENSES/GPL-3.0.txt`.
+
 ## BearSSL
 
 The optional native MCP listener uses BearSSL at commit

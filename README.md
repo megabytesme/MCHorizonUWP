@@ -11,7 +11,7 @@
 * **Controller support:** Play using your favourite controllers.
 * **Horizon releases:** Select a Horizon patch and UWP client from the signed compatibility catalog. The builder checks the selected versions and target before building.
 * **Native Horizon mods:** Browse the Horizon native-mod registry and choose which mods to include. Compatibility depends on the patch and each mod; unsupported combinations are rejected by the build recipe.
-* **Minecraft resources:** Sign in with a Microsoft account that owns Minecraft: Java Edition. After ownership is confirmed, the builder prepares Minecraft 26.3 resources and can create a separate resource framework or include resources with the client.
+* **Minecraft resources:** Sign in with a Microsoft account that owns Minecraft: Java Edition. After ownership is confirmed, the builder prepares the target Minecraft resources (`26.3` or `26.4.1`, driven by the selected Horizon patch) and can create a separate resource framework or include resources with the client.
 * **Signed packages:** The builder signs the client and any new resource framework with a local certificate. The output includes the public certificate and an installation guide.
 * **Automatic setup:** The builder checks for existing tools and SDK files, then downloads compact pinned packages when needed. Setup progress and the applicable license terms are shown in the UI. Some Microsoft frameworks may require Windows elevation.
 * **Automatic renderer selection:** The UWP client selects an available renderer on the target device.
@@ -78,4 +78,10 @@ Please don't commit Minecraft game files, assets, prepared resources, account to
 
 ## License
 
-Horizon is licensed under the MIT License; see [LICENSE](LICENSE). Preserve the copyright notices and read [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before distributing the builder or client.
+MCHorizonUWP uses a split licensing model:
+
+* **MCHorizonUWP original code** (`uwp/builder/`, `uwp/host/`, `tools/`, etc.) is licensed under the **MIT License**; see [LICENSE](LICENSE).
+* **Pre-`59dff1a36bb` Horizon patches/builds** (including catalog patches `0.1.1` and `0.1.2`) are based on MIT-licensed Horizon revisions; see [LICENSE](LICENSE).
+* **Post-`fb1135c6020` Horizon patches/builds** (from `2026-11-15` onward, including `nightly-2026-11-18`, `nightly-2026-11-20`, and `nightly-2026-12-23` / `26.4.1`) are licensed under **LGPL-3.0-or-later**; see [LICENSES/LGPL-3.0.txt](LICENSES/LGPL-3.0.txt) and [LICENSES/GPL-3.0.txt](LICENSES/GPL-3.0.txt).
+
+The Builder UI displays the applicable Horizon license (`MIT` or `LGPL-3.0-or-later`) for the selected release. Preserve the copyright notices and read [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before distributing the builder or client.
