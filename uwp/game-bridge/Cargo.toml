@@ -76,3 +76,6 @@ opt-level = 3
 # at opt-level = 3, 2 (even with vectorizers disabled), and "s"; opt-level = "z" builds cleanly.
 [profile.release.package.horizon-client-render]
 opt-level = "z"
+# Avoid LLVM 23 ARM32 codegen stall on horizon-mod-vocab (35+ min at higher opt levels).
+[profile.release.package.horizon-mod-vocab]
+opt-level = "z"
