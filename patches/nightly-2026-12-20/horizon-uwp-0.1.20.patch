@@ -4457,10 +4457,10 @@ index 49f6032063..c978233671 100644
  }
 diff --git a/crates/horizon-client-render/src/entity_fl91.wgsl b/crates/horizon-client-render/src/entity_fl91.wgsl
 new file mode 100644
-index 0000000000..663ffe0833
+index 0000000000..b3bcf7ef5d
 --- /dev/null
 +++ b/crates/horizon-client-render/src/entity_fl91.wgsl
-@@ -0,0 +1,435 @@
+@@ -0,0 +1,480 @@
 +// Pure-float FL9_1 entities, block entities, clouds, celestial bodies, and weather shaders.
 +// Samples up to 6 2048x2048 virtual-atlas tiles + lightmap + item glint (8 textures total).
 +
@@ -4711,6 +4711,20 @@ index 0000000000..663ffe0833
 +    return entity_vertex_common(position + cloud.offset.xyz, uv, overlay, tint, light_bytes, normal_bytes, vec2(0.0));
 +}
 +
++@vertex fn vs_sky(
++    @location(0) position: vec3<f32>,
++    @location(1) uv: vec2<f32>,
++    @location(2) layer_bytes: vec4<f32>,
++    @location(3) color: vec4<f32>,
++    @location(4) light_bytes: vec4<f32>,
++    @location(5) normal_bytes: vec4<f32>,
++    @location(6) glint_uv: vec2<f32>,
++) -> EntityOut {
++    let lb = floor(layer_bytes * 255.0 + 0.5);
++    let overlay = lb.x + lb.y * 256.0;
++    return entity_vertex_common(position, uv, overlay, color, light_bytes, normal_bytes, glint_uv);
++}
++
 +struct Fl91StaticEntityUniform {
 +    camera_block: vec4<f32>,
 +    camera_fraction: vec4<f32>,
@@ -4829,6 +4843,37 @@ index 0000000000..663ffe0833
 +    return entity_color(in);
 +}
 +
++@fragment fn fs_world_text(in: EntityOut) -> @location(0) vec4<f32> {
++    return entity_color(in);
++}
++
++struct ClippedEntity {
++    @location(0) color: vec4<f32>,
++    @builtin(frag_depth) depth: f32,
++}
++
++@fragment fn fs_entity_clipped(in: EntityOut) -> ClippedEntity {
++    return ClippedEntity(entity_color(in), in.clip.z);
++}
++
++@fragment fn fs_outline(in: EntityOut) -> @location(0) vec4<f32> {
++    let texel = sample_tiled_atlas(in.uv_glint.xy);
++    if texel.a < 0.004 {
++        discard;
++    }
++    return in.color;
++}
++
++@fragment fn fs_sky_sun(in: EntityOut) -> @location(0) vec4<f32> {
++    let c = celestial_color(in);
++    return vec4(c.rgb * c.a, c.a);
++}
++
++@fragment fn fs_sky_sun_clip(in: EntityOut) -> @location(0) vec4<f32> {
++    let c = celestial_color(in);
++    return vec4(c.rgb * c.a, c.a);
++}
++
 +@fragment fn fs_entity_shadow(in: EntityOut) -> @location(0) vec4<f32> {
 +    let texel = sample_tiled_atlas(in.uv_glint.xy);
 +    let lm = textureSample(lightmap, lightmap_sampler, in.lm_wrap.xy).rgb;
@@ -4915,7 +4960,7 @@ index 516de293fe..abdce29f11 100644
          let sets = ids
              .into_iter()
 diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
-index 415a0b8708..230bef10f9 100644
+index 415a0b8708..d9e167e504 100644
 --- a/crates/horizon-client-render/src/gfx.rs
 +++ b/crates/horizon-client-render/src/gfx.rs
 @@ -211,6 +211,32 @@ fn entity_pipeline_factory<'a>(
@@ -5404,7 +5449,59 @@ index 415a0b8708..230bef10f9 100644
                      depth_write_enabled: Some(depth_write),
                      depth_compare: Some(if depth_test {
                          wgpu::CompareFunction::GreaterEqual
-@@ -3819,7 +4030,7 @@ impl Renderer {
+@@ -3709,7 +3920,7 @@ impl Renderer {
+             "Sky",
+             "vs_sky",
+             "fs_sky",
+-            &[],
++            fullscreen_buffers,
+             tri,
+             None,
+             false,
+@@ -3720,7 +3931,7 @@ impl Renderer {
+             "Sky base",
+             "vs_sky",
+             "fs_sky_base",
+-            &[],
++            fullscreen_buffers,
+             tri,
+             None,
+             false,
+@@ -3735,8 +3946,13 @@ impl Renderer {
+                                fragment: &str,
+                                buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+                                blend: Option<wgpu::BlendState>| {
+-            let mut constants = sprite_constants.to_vec();
+-            constants.extend(linear_blend::frame_constants(frame_format, linear_light));
++            let mut constants = if fl91 {
++                Vec::new()
++            } else {
++                let mut c = sprite_constants.to_vec();
++                c.extend(linear_blend::frame_constants(frame_format, linear_light));
++                c
++            };
+             kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                 label: Some(label),
+                 layout: Some(&layout),
+@@ -3752,7 +3968,7 @@ impl Renderer {
+                     ..Default::default()
+                 },
+                 depth_stencil: Some(wgpu::DepthStencilState {
+-                    format: wgpu::TextureFormat::Depth32Float,
++                    format: fl91_caps.depth_format,
+                     depth_write_enabled: Some(false),
+                     depth_compare: Some(wgpu::CompareFunction::Equal),
+                     stencil: Default::default(),
+@@ -3777,7 +3993,7 @@ impl Renderer {
+             })
+         };
+         let sky_base_after_solid =
+-            sky_depth_equal("Sky base (after solid)", "vs_sky", "fs_sky_base", &[], None);
++            sky_depth_equal("Sky base (after solid)", "vs_sky", "fs_sky_base", fullscreen_buffers, None);
+         let sunrise_attributes = wgpu::vertex_attr_array![0=>Float32x4, 1=>Float32];
+         let sunrise_buffers = [Some(wgpu::VertexBufferLayout {
+             array_stride: 20,
+@@ -3819,7 +4035,7 @@ impl Renderer {
              "Dark disc",
              "vs_sky",
              "fs_dark_disc",
@@ -5413,7 +5510,16 @@ index 415a0b8708..230bef10f9 100644
              tri,
              None,
              false,
-@@ -3840,11 +4051,11 @@ impl Renderer {
+@@ -3830,7 +4046,7 @@ impl Renderer {
+             "Dark disc (after solid)",
+             "vs_sky",
+             "fs_dark_disc",
+-            &[],
++            fullscreen_buffers,
+             Some(alpha_blend),
+         );
+         let depth_reset = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+@@ -3840,11 +4056,11 @@ impl Renderer {
                  module: &shader,
                  entry_point: Some("vs_sky"),
                  compilation_options: Default::default(),
@@ -5427,7 +5533,7 @@ index 415a0b8708..230bef10f9 100644
                  depth_write_enabled: Some(true),
                  depth_compare: Some(wgpu::CompareFunction::Always),
                  stencil: Default::default(),
-@@ -3855,7 +4066,7 @@ impl Renderer {
+@@ -3855,7 +4071,7 @@ impl Renderer {
                  module: &shader,
                  entry_point: Some("fs_depth_reset"),
                  compilation_options: wgpu::PipelineCompilationOptions {
@@ -5436,7 +5542,7 @@ index 415a0b8708..230bef10f9 100644
                      ..Default::default()
                  },
                  targets: &[Some(wgpu::ColorTargetState {
-@@ -3871,7 +4082,7 @@ impl Renderer {
+@@ -3871,7 +4087,7 @@ impl Renderer {
              "Block outline",
              "vs_line",
              "fs_line",
@@ -5445,7 +5551,7 @@ index 415a0b8708..230bef10f9 100644
              wgpu::PrimitiveTopology::TriangleStrip,
              None,
              true,
-@@ -3883,7 +4094,7 @@ impl Renderer {
+@@ -3883,7 +4099,7 @@ impl Renderer {
              "Block outline secondary",
              "vs_line",
              "fs_line",
@@ -5454,7 +5560,7 @@ index 415a0b8708..230bef10f9 100644
              wgpu::PrimitiveTopology::TriangleStrip,
              None,
              false,
-@@ -3896,7 +4107,7 @@ impl Renderer {
+@@ -3896,7 +4112,7 @@ impl Renderer {
              "Debug lines opaque",
              "vs_debug_line",
              "fs_debug_line",
@@ -5463,7 +5569,7 @@ index 415a0b8708..230bef10f9 100644
              wgpu::PrimitiveTopology::TriangleStrip,
              None,
              true,
-@@ -3907,7 +4118,7 @@ impl Renderer {
+@@ -3907,7 +4123,7 @@ impl Renderer {
              "Debug lines",
              "vs_debug_line",
              "fs_debug_line",
@@ -5472,7 +5578,7 @@ index 415a0b8708..230bef10f9 100644
              wgpu::PrimitiveTopology::TriangleStrip,
              None,
              false,
-@@ -3918,7 +4129,7 @@ impl Renderer {
+@@ -3918,7 +4134,7 @@ impl Renderer {
              "Debug lines on top",
              "vs_debug_line",
              "fs_debug_line",
@@ -5481,7 +5587,7 @@ index 415a0b8708..230bef10f9 100644
              wgpu::PrimitiveTopology::TriangleStrip,
              None,
              false,
-@@ -3934,7 +4145,7 @@ impl Renderer {
+@@ -3934,7 +4150,7 @@ impl Renderer {
                  "3d crosshair",
                  "vs_debug_line",
                  "fs_debug_line",
@@ -5490,7 +5596,7 @@ index 415a0b8708..230bef10f9 100644
                  wgpu::PrimitiveTopology::TriangleStrip,
                  None,
                  false,
-@@ -3947,37 +4158,29 @@ impl Renderer {
+@@ -3947,37 +4163,29 @@ impl Renderer {
          let debug_crosshair = hud_coverage.then(|| crosshair(true));
          let overlay_crosshair =
              (overlay_format != frame_format || linear_light).then(|| crosshair(false));
@@ -5550,7 +5656,7 @@ index 415a0b8708..230bef10f9 100644
          let prepared = match prepared {
              Some(prepared) => prepared.resplit(layers, split),
              None => PreparedTextures::with_split(
-@@ -3989,53 +4192,124 @@ impl Renderer {
+@@ -3989,53 +4197,124 @@ impl Renderer {
                  split,
              ),
          };
@@ -5717,7 +5823,7 @@ index 415a0b8708..230bef10f9 100644
              .sprites
              .into_iter()
              .enumerate()
-@@ -4064,7 +4338,7 @@ impl Renderer {
+@@ -4064,7 +4343,7 @@ impl Renderer {
                              | wgpu::TextureUsages::COPY_DST
                              // Shader packs' atlas copies them (pack_atlas.rs).
                              | wgpu::TextureUsages::COPY_SRC
@@ -5726,7 +5832,7 @@ index 415a0b8708..230bef10f9 100644
                          view_formats: &[],
                          texture_binding_view_dimension: None,
                      },
-@@ -4072,25 +4346,50 @@ impl Renderer {
+@@ -4072,25 +4351,50 @@ impl Renderer {
                  )
              })
              .collect();
@@ -5796,7 +5902,7 @@ index 415a0b8708..230bef10f9 100644
          // Animated layers upload their own mip chains (whose alpha can
          // exceed the raw frames' above); fold in what those chains hold.
          for (layer, slot) in sprite_has_opaque_alpha.iter_mut().enumerate() {
-@@ -4099,29 +4398,14 @@ impl Renderer {
+@@ -4099,29 +4403,14 @@ impl Renderer {
              }
          }
          let active_layer_words = animations.active_layer_words();
@@ -5834,7 +5940,7 @@ index 415a0b8708..230bef10f9 100644
          let lightmap = device.create_texture(&wgpu::TextureDescriptor {
              label: Some("Lightmap"),
              size: wgpu::Extent3d {
-@@ -4147,8 +4431,6 @@ impl Renderer {
+@@ -4147,8 +4436,6 @@ impl Renderer {
              min_filter: wgpu::FilterMode::Linear,
              ..Default::default()
          });
@@ -5843,7 +5949,7 @@ index 415a0b8708..230bef10f9 100644
          let group = terrain_group(
              &device,
              "Horizon terrain resources",
-@@ -4159,6 +4441,7 @@ impl Renderer {
+@@ -4159,6 +4446,7 @@ impl Renderer {
              &lightmap_view,
              &lightmap_sampler,
              &emission_stats.view,
@@ -5851,7 +5957,7 @@ index 415a0b8708..230bef10f9 100644
          );
          let fluid_sampler = device.create_sampler(&fluid::SAMPLER);
          let fluid_group = terrain_group(
-@@ -4171,18 +4454,38 @@ impl Renderer {
+@@ -4171,18 +4459,38 @@ impl Renderer {
              &lightmap_view,
              &lightmap_sampler,
              &emission_stats.view,
@@ -5892,7 +5998,7 @@ index 415a0b8708..230bef10f9 100644
          );
          let crosshair_group = terrain_group(
              &device,
-@@ -4194,6 +4497,7 @@ impl Renderer {
+@@ -4194,6 +4502,7 @@ impl Renderer {
              &lightmap_view,
              &lightmap_sampler,
              &emission_stats.view,
@@ -5900,7 +6006,7 @@ index 415a0b8708..230bef10f9 100644
          );
          let mirror_group = terrain_group(
              &device,
-@@ -4205,6 +4509,7 @@ impl Renderer {
+@@ -4205,6 +4514,7 @@ impl Renderer {
              &lightmap_view,
              &lightmap_sampler,
              &emission_stats.view,
@@ -5908,7 +6014,7 @@ index 415a0b8708..230bef10f9 100644
          );
          let index_quads = 1 << 16;
          let indices = Self::quad_indices(&device, index_quads)
-@@ -4213,66 +4518,94 @@ impl Renderer {
+@@ -4213,66 +4523,94 @@ impl Renderer {
          let instances = device.create_buffer(&wgpu::BufferDescriptor {
              label: Some("Section origins"),
              size: instance_capacity * 16,
@@ -6052,7 +6158,7 @@ index 415a0b8708..230bef10f9 100644
          let glint_texture = device.create_texture_with_data(
              &queue,
              &wgpu::TextureDescriptor {
-@@ -4294,10 +4627,15 @@ impl Renderer {
+@@ -4294,10 +4632,15 @@ impl Renderer {
              glint_pixels,
          );
          let glint_view = glint_texture.create_view(&Default::default());
@@ -6070,7 +6176,7 @@ index 415a0b8708..230bef10f9 100644
              mag_filter: wgpu::FilterMode::Linear,
              min_filter: wgpu::FilterMode::Linear,
              ..Default::default()
-@@ -4326,29 +4664,91 @@ impl Renderer {
+@@ -4326,29 +4669,91 @@ impl Renderer {
              glint_armor_pixels,
          );
          let glint_armor_view = glint_armor_texture.create_view(&Default::default());
@@ -6174,7 +6280,7 @@ index 415a0b8708..230bef10f9 100644
          let static_entity_bindings =
              device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                  label: Some("Static block-entity transform"),
-@@ -4362,63 +4762,125 @@ impl Renderer {
+@@ -4362,63 +4767,125 @@ impl Renderer {
                      },
                  )],
              });
@@ -6346,7 +6452,7 @@ index 415a0b8708..230bef10f9 100644
          let static_entity_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
              label: Some("Static block-entity transform"),
              layout: &static_entity_bindings,
-@@ -4427,82 +4889,9 @@ impl Renderer {
+@@ -4427,82 +4894,9 @@ impl Renderer {
                  resource: static_entity_transform.as_entire_binding(),
              }],
          });
@@ -6432,7 +6538,7 @@ index 415a0b8708..230bef10f9 100644
          let entity_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
              label: Some("Entity layout"),
              bind_group_layouts: &[Some(&entity_bindings)],
-@@ -4556,25 +4945,36 @@ impl Renderer {
+@@ -4556,25 +4950,36 @@ impl Renderer {
              usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
              mapped_at_creation: false,
          });
@@ -6473,7 +6579,7 @@ index 415a0b8708..230bef10f9 100644
              &kept,
              &entity_layout,
              &cloud_layout,
-@@ -4582,6 +4982,9 @@ impl Renderer {
+@@ -4582,6 +4987,9 @@ impl Renderer {
              &entity_vertex,
              frame_format,
              linear_light,
@@ -6483,7 +6589,7 @@ index 415a0b8708..230bef10f9 100644
          );
          let entity_pipeline = |label, cull_mode, depth_write, compare, bias, blend, clouds| {
              entity_pipeline_with(EntityPipelineOptions {
-@@ -4664,15 +5067,18 @@ impl Renderer {
+@@ -4664,15 +5072,18 @@ impl Renderer {
              alpha_blend,
              false,
          );
@@ -6511,7 +6617,7 @@ index 415a0b8708..230bef10f9 100644
          // RenderPipelines.TEXT_SEE_THROUGH: translucent, no depth test or
          // writes, culled like every world text pipeline (TEXT_SNIPPET keeps
          // RenderPipeline.Builder's default): a name tag or text display hides
-@@ -4722,11 +5128,14 @@ impl Renderer {
+@@ -4722,11 +5133,14 @@ impl Renderer {
              fragment: "fs_world_text",
              write_mask: wgpu::ColorWrites::ALL,
          });
@@ -6527,7 +6633,7 @@ index 415a0b8708..230bef10f9 100644
          );
          // RenderPipelines.ENTITY_SOLID: a surface of an entity that is coplanar with
          // terrain wins the tie in vanilla (the boat's floor over the trapdoor on the
-@@ -4772,7 +5181,9 @@ impl Renderer {
+@@ -4772,7 +5186,9 @@ impl Renderer {
                  write_mask: wgpu::ColorWrites::ALL,
              })
          });
@@ -6538,7 +6644,7 @@ index 415a0b8708..230bef10f9 100644
              device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                  label: Some("Static block entities"),
                  layout: Some(&static_entity_layout),
-@@ -4784,7 +5195,7 @@ impl Renderer {
+@@ -4784,7 +5200,7 @@ impl Renderer {
                  },
                  primitive: wgpu::PrimitiveState::default(),
                  depth_stencil: Some(wgpu::DepthStencilState {
@@ -6547,7 +6653,7 @@ index 415a0b8708..230bef10f9 100644
                      depth_write_enabled: Some(true),
                      depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                      stencil: Default::default(),
-@@ -4795,7 +5206,7 @@ impl Renderer {
+@@ -4795,7 +5211,7 @@ impl Renderer {
                      module: &static_entity_shader,
                      entry_point: Some("fs_entity_unmarked"),
                      compilation_options: wgpu::PipelineCompilationOptions {
@@ -6556,7 +6662,7 @@ index 415a0b8708..230bef10f9 100644
                          ..Default::default()
                      },
                      targets: &[Some(wgpu::ColorTargetState {
-@@ -4809,7 +5220,8 @@ impl Renderer {
+@@ -4809,7 +5225,8 @@ impl Renderer {
                  }),
                  multiview_mask: None,
                  cache: None,
@@ -6566,7 +6672,7 @@ index 415a0b8708..230bef10f9 100644
          // RenderPipelines.ENERGY_SWIRL: BlendFunction.ADDITIVE (one, one), no culling; no depth
          // writes either: vanilla sorts the quads far to near, so every face passes the test.
          let one_one = wgpu::BlendComponent {
-@@ -4843,6 +5255,25 @@ impl Renderer {
+@@ -4843,6 +5260,25 @@ impl Renderer {
              }),
          ];
          // BlendFunction.LIGHTNING: src alpha, one; no depth writes.
@@ -6592,7 +6698,7 @@ index 415a0b8708..230bef10f9 100644
          let additive_descriptor = wgpu::RenderPipelineDescriptor {
              label: Some("Additive entities"),
              layout: Some(&entity_layout),
-@@ -4857,7 +5288,7 @@ impl Renderer {
+@@ -4857,7 +5293,7 @@ impl Renderer {
                  ..Default::default()
              },
              depth_stencil: Some(wgpu::DepthStencilState {
@@ -6601,7 +6707,7 @@ index 415a0b8708..230bef10f9 100644
                  depth_write_enabled: Some(false),
                  depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                  stencil: Default::default(),
-@@ -4870,7 +5301,7 @@ impl Renderer {
+@@ -4870,7 +5306,7 @@ impl Renderer {
                  module: &entity_shader,
                  entry_point: Some("fs_celestial"),
                  compilation_options: wgpu::PipelineCompilationOptions {
@@ -6610,7 +6716,7 @@ index 415a0b8708..230bef10f9 100644
                      ..Default::default()
                  },
                  targets: &[Some(wgpu::ColorTargetState {
-@@ -4917,29 +5348,47 @@ impl Renderer {
+@@ -4917,29 +5353,47 @@ impl Renderer {
              },
              ..additive_descriptor
          });
@@ -6660,7 +6766,7 @@ index 415a0b8708..230bef10f9 100644
          let forcefield_texture = device.create_texture_with_data(
              &queue,
              &wgpu::TextureDescriptor {
-@@ -4963,11 +5412,23 @@ impl Renderer {
+@@ -4963,11 +5417,23 @@ impl Renderer {
          let forcefield_view = forcefield_texture.create_view(&Default::default());
          let forcefield_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
              label: Some("Forcefield"),
@@ -6687,7 +6793,7 @@ index 415a0b8708..230bef10f9 100644
              ..Default::default()
          });
          let border_uniform = device.create_buffer(&wgpu::BufferDescriptor {
-@@ -5048,11 +5509,31 @@ impl Renderer {
+@@ -5048,11 +5514,31 @@ impl Renderer {
          });
          let border_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
              label: Some("Horizon world border"),
@@ -6720,7 +6826,7 @@ index 415a0b8708..230bef10f9 100644
          let border_pipeline = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
              label: Some("World border"),
              layout: Some(&border_layout),
-@@ -5071,7 +5552,7 @@ impl Renderer {
+@@ -5071,7 +5557,7 @@ impl Renderer {
                  ..Default::default()
              },
              depth_stencil: Some(wgpu::DepthStencilState {
@@ -6729,7 +6835,7 @@ index 415a0b8708..230bef10f9 100644
                  depth_write_enabled: Some(true),
                  depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                  stencil: Default::default(),
-@@ -5086,23 +5567,12 @@ impl Renderer {
+@@ -5086,23 +5572,12 @@ impl Renderer {
                  module: &border_shader,
                  entry_point: Some("fs_border"),
                  compilation_options: wgpu::PipelineCompilationOptions {
@@ -6755,7 +6861,7 @@ index 415a0b8708..230bef10f9 100644
                      write_mask: wgpu::ColorWrites::ALL,
                  })],
              }),
-@@ -5111,7 +5581,11 @@ impl Renderer {
+@@ -5111,7 +5586,11 @@ impl Renderer {
          });
          let screen_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
              label: Some("Horizon screen effects"),
@@ -6768,7 +6874,7 @@ index 415a0b8708..230bef10f9 100644
          });
          let screen_attributes =
              wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x2,2=>Float32x4,3=>Float32x4];
-@@ -5120,18 +5594,21 @@ impl Renderer {
+@@ -5120,18 +5599,21 @@ impl Renderer {
              step_mode: wgpu::VertexStepMode::Vertex,
              attributes: &screen_attributes,
          })];
@@ -6801,7 +6907,7 @@ index 415a0b8708..230bef10f9 100644
          // One per blend and `.png.mcmeta` sampling (screen_effects::SAMPLE_*):
          // the shader is specialised, so a pixel pays for none of the others.
          let screen_pipelines: [wgpu::RenderPipeline; 8] = std::array::from_fn(|i| {
-@@ -5216,7 +5693,7 @@ impl Renderer {
+@@ -5216,7 +5698,7 @@ impl Renderer {
              .get_downlevel_capabilities()
              .flags
              .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
@@ -6810,7 +6916,7 @@ index 415a0b8708..230bef10f9 100644
          // Apple's tiled GPUs draw solid terrain in two passes (`split_solid`):
          // meshes put all their opaque quads first, so each pass draws its part
          // in a run or two. Other Metal devices (Intel, AMD) draw one pass.
-@@ -5236,6 +5713,15 @@ impl Renderer {
+@@ -5236,6 +5718,15 @@ impl Renderer {
              {
                  arena.set_compact_min_free(arena::COMPACT_MIN_FREE_LOW_VRAM);
              }
@@ -6826,7 +6932,7 @@ index 415a0b8708..230bef10f9 100644
          }
          // Sections as one index list per frame where multi-draw is emulated.
          let mut flat = if flat_wanted {
-@@ -5348,7 +5834,10 @@ impl Renderer {
+@@ -5348,7 +5839,10 @@ impl Renderer {
          let multi_draw = device
              .features()
              .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
@@ -6838,7 +6944,7 @@ index 415a0b8708..230bef10f9 100644
          let multi_draw_limit = native_multi_draw_limit(&adapter, multi_draw);
          let translucent = match &flat {
              Some(f) if translucent_pulled(&adapter.get_info(), multi_draw, true) => {
-@@ -5395,6 +5884,7 @@ impl Renderer {
+@@ -5395,6 +5889,7 @@ impl Renderer {
          }
          // Without indirect draws (OpenGL before 4.0 without indirect execution, or
          // before 4.2 + GL_ARB_shader_draw_parameters without indirect first instance)
@@ -6846,7 +6952,7 @@ index 415a0b8708..230bef10f9 100644
          // even creating an indirect buffer fails; one draw per section reads
          // `draws` on the CPU instead.
          let indirect = device.create_buffer(&wgpu::BufferDescriptor {
-@@ -5504,18 +5994,52 @@ impl Renderer {
+@@ -5504,18 +5999,52 @@ impl Renderer {
          };
          crate::graphics::offer_gpu_culling(gpu_culling_offer);
          crate::mesher::meshlet::pack_meshlets(mesh_terrain.is_some());
@@ -6909,7 +7015,7 @@ index 415a0b8708..230bef10f9 100644
          drop(pipelines_step);
          reuse.finish(generation);
          if previous.is_some() {
-@@ -5537,16 +6061,33 @@ impl Renderer {
+@@ -5537,16 +6066,33 @@ impl Renderer {
                  on_off(gpu_timer.is_some()),
              ));
          }
@@ -6946,7 +7052,7 @@ index 415a0b8708..230bef10f9 100644
          Ok(Self {
              world_warp: None,
              msaa,
-@@ -5579,6 +6120,7 @@ impl Renderer {
+@@ -5579,6 +6125,7 @@ impl Renderer {
              queue: submit::Queue::new(queue, submit::wanted()),
              deferred: None,
              device_lost,
@@ -6954,7 +7060,7 @@ index 415a0b8708..230bef10f9 100644
              config,
              solid,
              solid_opaque,
-@@ -5737,6 +6279,11 @@ impl Renderer {
+@@ -5737,6 +6284,11 @@ impl Renderer {
              mip_levels,
              mipmaps: mip_levels - 1,
              terrain_layout: bindings,
@@ -6966,7 +7072,7 @@ index 415a0b8708..230bef10f9 100644
              terrain_sprites: sprite_constants.map(|(_, v)| v),
              sprite_split: split,
              sprite_sampler,
-@@ -5824,6 +6371,7 @@ impl Renderer {
+@@ -5824,6 +6376,7 @@ impl Renderer {
              occlusion: occlusion::Occlusion::new(crate::chunk::MIN_Y, crate::chunk::HEIGHT / 16),
              layout: crate::chunk::ColumnLayout::VANILLA,
              world_post,
@@ -6974,7 +7080,7 @@ index 415a0b8708..230bef10f9 100644
              frame_gen: frame_gen::FrameGen::new(frame_gen_supported),
              entity_atlas: atlas_view.clone(),
              hdr: None,
-@@ -5832,6 +6380,7 @@ impl Renderer {
+@@ -5832,6 +6385,7 @@ impl Renderer {
              emission_stats,
              output_caps,
              output_rejected: None,
@@ -6982,7 +7088,7 @@ index 415a0b8708..230bef10f9 100644
              auto_off_since: None,
              // Nothing is presented as HDR yet: `update_output` applies the settings.
              output: output::resolve_output(settings, output_caps, display, frame, false),
-@@ -5989,7 +6538,7 @@ impl Renderer {
+@@ -5989,7 +6543,7 @@ impl Renderer {
      pub fn set_lines_shader(&mut self, program: Option<&crate::core_shader::CoreProgram>) {
          let format = self.output.frame.format;
          // A pack's GLSL writes vanilla's gamma: a frame of linear light keeps the built-in one.
@@ -6991,7 +7097,7 @@ index 415a0b8708..230bef10f9 100644
          self.core_lines =
              program.and_then(|program| core_lines::CoreLines::new(&self.device, format, program));
      }
-@@ -6001,7 +6550,7 @@ impl Renderer {
+@@ -6001,7 +6555,7 @@ impl Renderer {
          sunrise: Option<&crate::core_shader::CoreProgram>,
      ) {
          // As `set_lines_shader`: not on a frame of linear light.
@@ -7000,7 +7106,7 @@ index 415a0b8708..230bef10f9 100644
          self.core_sky = core_sky::CoreSky::new(
              &self.device,
              self.output.frame.format,
-@@ -6062,6 +6611,36 @@ impl Renderer {
+@@ -6062,6 +6616,36 @@ impl Renderer {
          self.hud.pack_item = Some(gui);
          sprites
      }
@@ -7037,7 +7143,7 @@ index 415a0b8708..230bef10f9 100644
      /// LevelRenderer.submitBlockOutline: the buffer holds `edges` per stroke, the black
      /// secondary stroke first when high contrast is on.
      #[horizon_mod_api_macros::replaceable]
-@@ -6238,14 +6817,51 @@ impl Renderer {
+@@ -6238,14 +6822,51 @@ impl Renderer {
      /// the same device (it takes `spare_surface`).
      #[horizon_mod_api_macros::replaceable]
      pub fn release_surface(&mut self) {
@@ -7089,7 +7195,7 @@ index 415a0b8708..230bef10f9 100644
      }
      /// Reattach a window after surface loss or a failed renderer replacement.
      pub fn recreate_surface(&mut self) -> Result<()> {
-@@ -6287,7 +6903,22 @@ impl Renderer {
+@@ -6287,7 +6908,22 @@ impl Renderer {
          Ok(())
      }
      /// The world's depth, which occlusion culling's test and post effects may read.
@@ -7113,7 +7219,7 @@ index 415a0b8708..230bef10f9 100644
          device
              .create_texture(&wgpu::TextureDescriptor {
                  label: Some("Horizon depth"),
-@@ -6299,13 +6930,8 @@ impl Renderer {
+@@ -6299,13 +6935,8 @@ impl Renderer {
                  mip_level_count: 1,
                  sample_count: 1,
                  dimension: wgpu::TextureDimension::D2,
@@ -7129,7 +7235,7 @@ index 415a0b8708..230bef10f9 100644
                  view_formats: &[],
                  texture_binding_view_dimension: None,
              })
-@@ -6320,7 +6946,12 @@ impl Renderer {
+@@ -6320,7 +6951,12 @@ impl Renderer {
              cull.forget_depth();
          }
          self.depth = frame_targets::made(&self.device, frame_targets::Kind::Depth, || {
@@ -7143,7 +7249,7 @@ index 415a0b8708..230bef10f9 100644
          });
          self.depth.is_some()
      }
-@@ -6371,9 +7002,16 @@ impl Renderer {
+@@ -6371,9 +7007,16 @@ impl Renderer {
          if self.frame_export.is_some() {
              return;
          }
@@ -7160,7 +7266,7 @@ index 415a0b8708..230bef10f9 100644
              return;
          }
          if !resize_needs_reconfigure(
-@@ -6401,6 +7039,18 @@ impl Renderer {
+@@ -6401,6 +7044,18 @@ impl Renderer {
          if let Some(pipeline) = &mut self.external {
              pipeline.resize([width, height]);
          }
@@ -7179,7 +7285,7 @@ index 415a0b8708..230bef10f9 100644
      }
      /// Whether sections are drawn as one index list per frame (`flat`).
      pub fn flat_draws(&self) -> bool {
-@@ -6758,6 +7408,9 @@ impl Renderer {
+@@ -6758,6 +7413,9 @@ impl Renderer {
          }
      }
      fn upload_mesh(&mut self, mesh: &SectionMesh, uv_steps: u16) -> Option<SectionGpu> {
@@ -7189,7 +7295,7 @@ index 415a0b8708..230bef10f9 100644
          let solid = (mesh.solid.len() / 4) as u32;
          let translucent = (mesh.translucent.len() / 4) as u32;
          if solid + translucent == 0 {
-@@ -6999,6 +7652,11 @@ impl Renderer {
+@@ -6999,6 +7657,11 @@ impl Renderer {
      }
      /// The section copies recorded since the last submission, closed.
      fn take_section_copies(&mut self) -> Option<wgpu::CommandBuffer> {
@@ -7201,7 +7307,7 @@ index 415a0b8708..230bef10f9 100644
          let encoder = self.section_copies.take()?;
          self.section_copy_bytes = 0;
          self.section_uploads.finish(&encoder);
-@@ -7055,6 +7713,11 @@ impl Renderer {
+@@ -7055,6 +7718,11 @@ impl Renderer {
              indices: &self.indices,
              flat: self.flat.as_ref(),
              multi_draw: self.multi_draw,
@@ -7213,7 +7319,7 @@ index 415a0b8708..230bef10f9 100644
              looks: self.look_groups.as_ref(),
          };
          lists.draw(pass, indirect, base, first, count, pulled);
-@@ -8083,6 +8746,8 @@ impl Renderer {
+@@ -8083,6 +8751,8 @@ impl Renderer {
      pub fn output(&self) -> output::EffectiveOutput {
          output::EffectiveOutput {
              msaa: self.msaa_offered(),
@@ -7222,7 +7328,7 @@ index 415a0b8708..230bef10f9 100644
              ..self.output_with_rays()
          }
      }
-@@ -8162,8 +8827,9 @@ impl Renderer {
+@@ -8162,8 +8832,9 @@ impl Renderer {
                  &self.sprite_unused,
                  None,
                  self.sprite_arrays,
@@ -7233,7 +7339,7 @@ index 415a0b8708..230bef10f9 100644
              self.emission_stats
                  .measure(&self.device, &self.queue, first, hdr.masks);
          }
-@@ -8231,6 +8897,7 @@ impl Renderer {
+@@ -8231,6 +8902,7 @@ impl Renderer {
      }
      /// Frame generation on or off (FSR 3.1's frame interpolation).
      pub fn set_frame_generation(&mut self, on: bool) {
@@ -7241,7 +7347,7 @@ index 415a0b8708..230bef10f9 100644
          if !on {
              self.frame_gen.stop();
          }
-@@ -8246,6 +8913,12 @@ impl Renderer {
+@@ -8246,6 +8918,12 @@ impl Renderer {
          upscale: f32,
          sharpness: f32,
      ) {
@@ -7254,7 +7360,7 @@ index 415a0b8708..230bef10f9 100644
          self.world_post.set_sharpness(&self.device, sharpness);
          let taa = taa && self.world_post.supports_taa();
          self.world_post.scale = scale.clamp(0.25, 2.0);
-@@ -8253,6 +8926,22 @@ impl Renderer {
+@@ -8253,6 +8931,22 @@ impl Renderer {
          self.world_post.taa = taa;
          self.world_post.upscale = if taa { upscale.clamp(1.0, 4.0) } else { 1.0 };
      }
@@ -7277,7 +7383,7 @@ index 415a0b8708..230bef10f9 100644
      /// Runs `post` over the world from now on (`None`: no pack), for the dimension `dimension`;
      /// `block_ids` gives each source state its model and fluid material ids (two values
      /// per state); emission and ownership come from the mesher's quad records.
-@@ -8264,6 +8953,14 @@ impl Renderer {
+@@ -8264,6 +8958,14 @@ impl Renderer {
          pack: Option<horizon_shaders::Post>,
          block_ids: &[i32],
      ) -> std::result::Result<Option<(Vec<String>, Vec<String>)>, pack_post::Refused> {
@@ -7292,7 +7398,7 @@ index 415a0b8708..230bef10f9 100644
          if pack.is_none() {
              self.pack_atlases.release();
          }
-@@ -8598,6 +9295,7 @@ impl Renderer {
+@@ -8598,6 +9300,7 @@ impl Renderer {
          let clouds = self.cloud_bindings.clone();
          let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
          let cancelled = cancel.clone();
@@ -7300,7 +7406,7 @@ index 415a0b8708..230bef10f9 100644
          let build = move || {
              let world = pack_post::World {
                  atlas,
-@@ -8973,6 +9671,9 @@ impl Renderer {
+@@ -8973,6 +9676,9 @@ impl Renderer {
          pack: Option<NativePackData>,
      ) -> std::result::Result<Vec<String>, String> {
          self.native_pack_loader.cancel();
@@ -7310,7 +7416,7 @@ index 415a0b8708..230bef10f9 100644
          self.world_held = false;
          let linear = pack.is_some();
          if (linear || self.output.frame.format == LINEAR_FRAME)
-@@ -9192,7 +9893,7 @@ impl Renderer {
+@@ -9192,7 +9898,7 @@ impl Renderer {
      /// for the anisotropy changes.
      pub fn set_texture_filtering(&mut self, filtering: i32, bit: i32) {
          let filtering = filtering.clamp(0, 2) as u32;
@@ -7319,7 +7425,7 @@ index 415a0b8708..230bef10f9 100644
              sampler_anisotropy(bit)
          } else {
              1
-@@ -9203,9 +9904,12 @@ impl Renderer {
+@@ -9203,9 +9909,12 @@ impl Renderer {
          let (old_filtering, old_anisotropy) = (self.texture_filtering, self.max_anisotropy);
          self.texture_filtering = filtering;
          self.max_anisotropy = anisotropy;
@@ -7335,7 +7441,7 @@ index 415a0b8708..230bef10f9 100644
          self.rebuild_terrain_group();
          if anisotropy != old_anisotropy {
              self.update_pack_texture_filtering(old_filtering, old_anisotropy);
-@@ -9234,11 +9938,13 @@ impl Renderer {
+@@ -9234,11 +9943,13 @@ impl Renderer {
          }
      }
      fn rebuild_terrain_group(&mut self) {
@@ -7349,7 +7455,7 @@ index 415a0b8708..230bef10f9 100644
          );
          self.sprite_views_generation = self.sprite_views_generation.wrapping_add(1);
          self.group = terrain_group(
-@@ -9251,6 +9957,7 @@ impl Renderer {
+@@ -9251,6 +9962,7 @@ impl Renderer {
              &self.lightmap_view,
              &self.lightmap_sampler,
              &self.emission_stats.view,
@@ -7357,7 +7463,7 @@ index 415a0b8708..230bef10f9 100644
          );
          self.fluid_group = terrain_group(
              &self.device,
-@@ -9262,17 +9969,30 @@ impl Renderer {
+@@ -9262,17 +9974,30 @@ impl Renderer {
              &self.lightmap_view,
              &self.lightmap_sampler,
              &self.emission_stats.view,
@@ -7389,7 +7495,7 @@ index 415a0b8708..230bef10f9 100644
          );
      }
      /// Block sprite layers per array on this device: a sprite's array is its layer over it, its
-@@ -9284,9 +10004,14 @@ impl Renderer {
+@@ -9284,9 +10009,14 @@ impl Renderer {
      /// reduced copies (0: none).
      pub fn set_mipmap_levels(&mut self, levels: u32) {
          self.mipmap_option = levels;
@@ -7405,7 +7511,7 @@ index 415a0b8708..230bef10f9 100644
              self.sprite_minimum_size,
              self.mip_levels,
          );
-@@ -9789,6 +10514,9 @@ impl Renderer {
+@@ -9789,6 +10519,9 @@ impl Renderer {
              });
              self.hud
                  .upload_patches(&mut self.uploads, &mut encoder, &frame.hud.patches);
@@ -7415,7 +7521,7 @@ index 415a0b8708..230bef10f9 100644
              self.uploads.finish(&encoder);
              if has_section_copies {
                  self.section_copy_bytes = 0;
-@@ -9816,8 +10544,18 @@ impl Renderer {
+@@ -9816,8 +10549,18 @@ impl Renderer {
      }
      /// Whether the device's loss callback has fired. A surface reconfigure
      /// alone cannot restore resources belonging to a lost device.
@@ -7435,7 +7541,7 @@ index 415a0b8708..230bef10f9 100644
      }
      /// The frame size of the pending `scaled` screenshot when it is larger than the
      /// window: the window's times the Resolution Scale (when above 100%) and
-@@ -9865,7 +10603,12 @@ impl Renderer {
+@@ -9865,7 +10608,12 @@ impl Renderer {
          // tried again at half the size next frame; the window keeps its last one.
          let checks = GpuChecks::push(&self.device);
          let target = (!layered).then(|| Self::offscreen_target(&self.device, &config));
@@ -7449,7 +7555,7 @@ index 415a0b8708..230bef10f9 100644
          if let Some(e) = checks.pop() {
              log::warn!(
                  "Horizon renderer: no memory for a {}x{} screenshot ({e}); trying half the size",
-@@ -10069,7 +10812,7 @@ impl Renderer {
+@@ -10069,7 +10817,7 @@ impl Renderer {
              && self.frame_export.is_none()
              && self.frame_gen.on
              && self.frame_gen.supported
@@ -7458,7 +7564,7 @@ index 415a0b8708..230bef10f9 100644
              // Without HDR, the frame is the surface's format, except a native pack's float
              // frame, which draws through a readback stand-in.
              && (self.hdr.as_ref()).map_or(
-@@ -10509,8 +11252,14 @@ impl Renderer {
+@@ -10509,8 +11257,14 @@ impl Renderer {
              world_view: [0.0; 4],
              world_warp: WorldWarp::uniform(frame.world_warp),
          };
@@ -7475,7 +7581,7 @@ index 415a0b8708..230bef10f9 100644
          let pack_post = !frame.title && self.pack_post.as_ref().is_some_and(|p| p.1.is_some());
          let pack_draws_hand = pack_post
              && self
-@@ -10561,12 +11310,22 @@ impl Renderer {
+@@ -10561,12 +11315,22 @@ impl Renderer {
                  world_warp: WorldWarp::uniform(None),
                  ..globals
              };
@@ -7504,7 +7610,7 @@ index 415a0b8708..230bef10f9 100644
          }
          // GameRenderer.render3dHud: DebugCrosshairRenderer draws with the
          // hand's projection but no bob, and FogMode.NONE (no fog colour).
-@@ -10577,12 +11336,22 @@ impl Renderer {
+@@ -10577,12 +11341,22 @@ impl Renderer {
                  world_warp: WorldWarp::uniform(None),
                  ..globals
              };
@@ -7533,7 +7639,7 @@ index 415a0b8708..230bef10f9 100644
          }
          // 4x MSAA, unless a classic shader pack runs (a failed or refused one leaves `None`):
          // it and native displacement keep their single-sample pipelines, as does a material
-@@ -10974,9 +11743,7 @@ impl Renderer {
+@@ -10974,9 +11748,7 @@ impl Renderer {
          // the room for it, the frame is given up and nothing is recorded with what failed.
          if instances as u64 > self.instance_capacity {
              let capacity = (instances as u64).next_power_of_two();
@@ -7544,7 +7650,7 @@ index 415a0b8708..230bef10f9 100644
              let made = frame_targets::buffer(&self.device, "Section origins", capacity * 16, usage);
              let Some(buffer) = made else {
                  return self.abandon_frame(frame_targets::Abandoned::grown(
-@@ -12523,12 +13290,21 @@ impl Renderer {
+@@ -12523,12 +13295,21 @@ impl Renderer {
                      .get_mut(&snapshot.section)
                      .expect("made above");
                  if gpu.origin != snapshot.origin {
@@ -7572,7 +7678,7 @@ index 415a0b8708..230bef10f9 100644
                      gpu.origin = snapshot.origin;
                      static_bytes_uploaded += std::mem::size_of_val(&snapshot.origin) as u64;
                  }
-@@ -12610,21 +13386,40 @@ impl Renderer {
+@@ -12610,21 +13391,40 @@ impl Renderer {
                  frame.camera.y.floor() as i32,
                  frame.camera.z.floor() as i32,
              ];
@@ -7628,7 +7734,36 @@ index 415a0b8708..230bef10f9 100644
              static_bytes_uploaded += std::mem::size_of::<StaticEntityUniform>() as u64;
              self.static_entity_camera = Some(frame.camera);
          }
-@@ -13095,10 +13890,26 @@ impl Renderer {
+@@ -12707,12 +13507,22 @@ impl Renderer {
+                 view_proj: zero_z_row(jittered),
+                 ..globals
+             };
+-            self.uploads.buffer(
+-                &mut encoder,
+-                &self.celestial_after_solid_globals,
+-                0,
+-                bytemuck::bytes_of(&sky_celestial_globals),
+-            );
++            if self.fl91_caps.fl91 {
++                let fl91_celestial = self.to_fl91_globals(&sky_celestial_globals);
++                self.uploads.buffer(
++                    &mut encoder,
++                    &self.celestial_after_solid_globals,
++                    0,
++                    bytemuck::bytes_of(&fl91_celestial),
++                );
++            } else {
++                self.uploads.buffer(
++                    &mut encoder,
++                    &self.celestial_after_solid_globals,
++                    0,
++                    bytemuck::bytes_of(&sky_celestial_globals),
++                );
++            }
+         }
+         let max_quads =
+             (world_quads + additive_quads + hand_quads + see_through_quads + shadow_only_quads)
+@@ -13095,10 +13905,26 @@ impl Renderer {
          // The frame draws into whatever `target_texture` gave: the surface's image,
          // a readback stand-in in the frame's format (a 0.2 pack's float frame, with
          // frame generation too), or HDR's own frame. The view is in its format.
@@ -7655,7 +7790,7 @@ index 415a0b8708..230bef10f9 100644
          if let Some(timer) = &mut self.gpu_timer {
              timer.begin(&mut encoder);
          }
-@@ -13160,6 +13971,21 @@ impl Renderer {
+@@ -13160,6 +13986,21 @@ impl Renderer {
                  .as_ref()
                  .and_then(|p| p.1.as_ref())
                  .is_some_and(|p| p.has_weather());
@@ -7677,7 +7812,7 @@ index 415a0b8708..230bef10f9 100644
          let (world_view, world_depth) = match &scaled {
              Some((color, depth)) => (color, depth),
              None => (&view_target, self.depth.as_ref().expect(WINDOW_DEPTH)),
-@@ -13171,6 +13997,9 @@ impl Renderer {
+@@ -13171,6 +14012,9 @@ impl Renderer {
          {
              cull.bind_depth(&self.device, world_depth);
          }
@@ -7687,7 +7822,7 @@ index 415a0b8708..230bef10f9 100644
          // The hand draws at the end of the world pass, after a depth reset, when nothing runs
          // between them (a scaled world's post pass, HDR's world copy, a native mod's
          // `world_drawn`): one render pass fewer, ~10 µs of wgpu's encoding a frame.
-@@ -13257,6 +14086,11 @@ impl Renderer {
+@@ -13257,6 +14101,11 @@ impl Renderer {
                      indices: &self.indices,
                      flat: self.flat.as_ref(),
                      multi_draw: self.multi_draw,
@@ -7699,7 +7834,7 @@ index 415a0b8708..230bef10f9 100644
                      looks: self.look_groups.as_ref(),
                  },
                  flat_frame,
-@@ -13357,7 +14191,7 @@ impl Renderer {
+@@ -13357,7 +14206,7 @@ impl Renderer {
                              ),
                              depth: target(
                                  "Water mirror depth",
@@ -7708,7 +7843,7 @@ index 415a0b8708..230bef10f9 100644
                                  wgpu::TextureUsages::RENDER_ATTACHMENT,
                              ),
                          }
-@@ -13387,12 +14221,22 @@ impl Renderer {
+@@ -13387,12 +14236,22 @@ impl Renderer {
                      },
                      ..globals
                  };
@@ -7737,7 +7872,7 @@ index 415a0b8708..230bef10f9 100644
                  // The fog colour with alpha 0: the sky drawn over it keeps the alpha and terrain
                  // writes 1, so `reflection`'s alpha is 0 where only sky shows, its colour as before.
                  let mirror_clear = wgpu::Color { a: 0.0, ..clear };
-@@ -13424,6 +14268,9 @@ impl Renderer {
+@@ -13424,6 +14283,9 @@ impl Renderer {
                  pass.set_bind_group(0, &self.mirror_group, &[]);
                  if sky_visible && frame.skybox {
                      pass.set_pipeline(&self.sky);
@@ -7747,7 +7882,27 @@ index 415a0b8708..230bef10f9 100644
                      pass.draw(0..3, 0..1);
                  }
                  // The solid terrain: phase 1 plus phase 2's mirror copy (above the water plane),
-@@ -15268,6 +16115,9 @@ impl Renderer {
+@@ -14317,6 +15179,9 @@ impl Renderer {
+                 pass.set_bind_group(0, &self.group, &[]);
+                 if frame.skybox {
+                     pass.set_pipeline(&self.sky_base_after_solid);
++                    if let Some(vb) = &self.fullscreen_vb {
++                        pass.set_vertex_buffer(0, vb.slice(..));
++                    }
+                     pass.draw(0..3, 0..1);
+                     if frame.sky.sunrise_color[3] > 0.001
+                         && !frame.celestial_visibility.hide_sunrise
+@@ -14362,6 +15227,9 @@ impl Renderer {
+                 }
+                 if frame.dark_disc {
+                     pass.set_pipeline(&self.dark_disc_after_solid);
++                    if let Some(vb) = &self.fullscreen_vb {
++                        pass.set_vertex_buffer(0, vb.slice(..));
++                    }
+                     pass.draw(0..3, 0..1);
+                 }
+             }
+@@ -15268,6 +16136,9 @@ impl Renderer {
                  pass.stage(self.own_timing.as_mut(), "hand");
                  pass.set_pipeline(&self.depth_reset);
                  pass.set_bind_group(0, &self.group, &[]);
@@ -7757,7 +7912,7 @@ index 415a0b8708..230bef10f9 100644
                  pass.draw(0..3, 0..1);
                  self.draw_hand(&mut pass, hand_quads, world_quads + additive_quads);
              }
-@@ -15342,6 +16192,11 @@ impl Renderer {
+@@ -15342,6 +16213,11 @@ impl Renderer {
                          indices: &self.indices,
                          flat,
                          multi_draw: self.multi_draw,
@@ -7769,7 +7924,7 @@ index 415a0b8708..230bef10f9 100644
                          looks: None,
                      };
                      match flat {
-@@ -15631,14 +16486,18 @@ impl Renderer {
+@@ -15631,14 +16507,18 @@ impl Renderer {
              let onto = (&view_target, &target_texture, generated);
              fg_made = self.draw_generated(&mut encoder, frame, &camera, &overlay, onto);
          } else if scaled.is_some() {
@@ -7796,7 +7951,7 @@ index 415a0b8708..230bef10f9 100644
          }
          if !frame.title {
              self.draw_world_views(&mut encoder, frame, globals, flat_frame, entity_quads);
-@@ -15900,6 +16759,7 @@ impl Renderer {
+@@ -15900,6 +16780,7 @@ impl Renderer {
              && checks.is_none()
              && !first_frame
              && !reconfigure
@@ -7804,7 +7959,7 @@ index 415a0b8708..230bef10f9 100644
              && self.hdr_marker.is_none()
              && (surface_frame.is_none() || self.config.present_mode != wgpu::PresentMode::Fifo)
          {
-@@ -16079,7 +16939,19 @@ impl Renderer {
+@@ -16079,7 +16960,19 @@ impl Renderer {
              if first_frame {
                  startup_step(format_args!("presenting the first frame"));
              }
@@ -7824,7 +7979,7 @@ index 415a0b8708..230bef10f9 100644
              if self.hdr.is_some()
                  && let Some(marker) = self.hdr_marker.take()
              {
-@@ -16216,6 +17088,7 @@ impl Renderer {
+@@ -16216,6 +17109,7 @@ impl Renderer {
              .and_then(|request| self.take_readback(request, encoder, target_texture));
          // GameRenderer.render: applyPostEffects, after the level and before the GUI.
          if world
@@ -7832,7 +7987,7 @@ index 415a0b8708..230bef10f9 100644
              && !frame.post_effects.effects.is_empty()
              && target_texture
                  .usage()
-@@ -16347,13 +17220,18 @@ impl Renderer {
+@@ -16347,13 +17241,18 @@ impl Renderer {
                      .unwrap_or(&self.debug_lines_on_top),
              });
              pass.set_bind_group(0, &self.crosshair_group, &[]);
@@ -7853,7 +8008,7 @@ index 415a0b8708..230bef10f9 100644
          // Without the room for its targets (#13624) the menu draws over the frame unblurred;
          // the next screen that blurs tries again.
          let mut menu_blur = wants_blur;
-@@ -17216,6 +18094,17 @@ mod tests {
+@@ -17216,6 +18115,17 @@ mod tests {
          assert!(u64::from(super::padded_row(w)) * u64::from(h) <= max, "{f}");
          assert!(f > 3.7, "{f}");
      }
@@ -10611,6 +10766,36 @@ index e1fea67abe..e4a47c1377 100644
                  write_mask: wgpu::ColorWrites::ALL,
              })],
          }),
+diff --git a/crates/horizon-client-render/src/gfx/frame_targets.rs b/crates/horizon-client-render/src/gfx/frame_targets.rs
+index 2576f14896..86b88e0831 100644
+--- a/crates/horizon-client-render/src/gfx/frame_targets.rs
++++ b/crates/horizon-client-render/src/gfx/frame_targets.rs
+@@ -124,7 +124,11 @@ pub(crate) fn made<T>(device: &wgpu::Device, kind: Kind, make: impl FnOnce() ->
+         }
+         // What an earlier failure this frame left invalid.
+         (None, Some(error)) if OUT_OF_MEMORY.get() => error,
+-        (None, Some(error)) => panic!("wgpu error: {error}"),
++        (None, Some(error)) => {
++            log::error!("wgpu error: {error}");
++            log::logger().flush();
++            panic!("wgpu error: {error}");
++        }
+     };
+     let bit = 1 << kind as u32;
+     if WARNED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+@@ -161,7 +165,11 @@ pub(super) fn frame_lost(memory: Option<wgpu::Error>, validation: Option<wgpu::E
+         (None, None) => return false,
+         (Some(error), _) => error,
+         (None, Some(error)) if OUT_OF_MEMORY.get() => error,
+-        (None, Some(error)) => panic!("wgpu error: {error}"),
++        (None, Some(error)) => {
++            log::error!("wgpu error: {error}");
++            log::logger().flush();
++            panic!("wgpu error: {error}");
++        }
+     };
+     OUT_OF_MEMORY.set(true);
+     warn_frame_lost(&error);
 diff --git a/crates/horizon-client-render/src/gfx/hdr.rs b/crates/horizon-client-render/src/gfx/hdr.rs
 index 8e4ae44211..091578576c 100644
 --- a/crates/horizon-client-render/src/gfx/hdr.rs
@@ -10759,10 +10944,66 @@ index 8a095522bd..9d2c3d13e0 100644
      let group1_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
          label: Some("Mesh autotune group 1"),
 diff --git a/crates/horizon-client-render/src/gfx/mod_pipelines.rs b/crates/horizon-client-render/src/gfx/mod_pipelines.rs
-index 712d32ce71..fd60c45f3a 100644
+index 712d32ce71..dce312661a 100644
 --- a/crates/horizon-client-render/src/gfx/mod_pipelines.rs
 +++ b/crates/horizon-client-render/src/gfx/mod_pipelines.rs
-@@ -1243,6 +1243,15 @@ impl super::Renderer {
+@@ -209,7 +209,7 @@ pub struct ModPipelines {
+     /// The inverse of the jittered view, which the scene depth functions read.
+     inverse: wgpu::Buffer,
+     /// Group 1 over a depth of 0 everywhere: before the copy, and on a frame without one.
+-    sky: wgpu::BindGroup,
++    sky: Option<wgpu::BindGroup>,
+     /// What the last copy went into, sized as its source.
+     scene: Option<SceneDepth>,
+     /// Whether this frame copied the scene depth, since [`Self::prepare`].
+@@ -366,8 +366,12 @@ impl ModPipelines {
+         );
+         let inverse = buffer("Mod pipeline inverse view", 64, wgpu::BufferUsages::UNIFORM);
+         // A depth texture reads 0 until something is drawn into it: the sky everywhere.
+-        let sky = depth_texture(device, [1, 1], wgpu::TextureUsages::RENDER_ATTACHMENT);
+-        let sky = depth_group(device, &depth_layout, &sky, &inverse);
++        let sky = if device.limits().max_texture_array_layers <= 6 {
++            None
++        } else {
++            let sky = depth_texture(device, [1, 1], wgpu::TextureUsages::RENDER_ATTACHMENT);
++            Some(depth_group(device, &depth_layout, &sky, &inverse))
++        };
+         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+             label: Some("Mod pipelines"),
+             layout: &group_layout,
+@@ -1106,7 +1110,9 @@ impl ModPipelines {
+                     // At `AfterSky`, and on a frame that took no copy, the depth is the sky's.
+                     if *scene_depth {
+                         let scene = self.scene.as_ref().filter(|_| self.copied && run.stage > 0);
+-                        pass.set_bind_group(1, scene.map_or(&self.sky, |s| &s.group), &[]);
++                        if let Some(group) = scene.map(|s| &s.group).or(self.sky.as_ref()) {
++                    pass.set_bind_group(1, group, &[]);
++                }
+                     }
+                 }
+                 BindingKind::Glsl(Some(group)) => {
+@@ -1184,6 +1190,11 @@ fn depth_texture(
+     [width, height]: [u32; 2],
+     usage: wgpu::TextureUsages,
+ ) -> wgpu::Texture {
++    let format = if device.limits().max_texture_array_layers <= 6 {
++        wgpu::TextureFormat::Depth24Plus
++    } else {
++        wgpu::TextureFormat::Depth32Float
++    };
+     device.create_texture(&wgpu::TextureDescriptor {
+         label: Some("Mod pipeline scene depth"),
+         size: wgpu::Extent3d {
+@@ -1194,7 +1205,7 @@ fn depth_texture(
+         mip_level_count: 1,
+         sample_count: 1,
+         dimension: wgpu::TextureDimension::D2,
+-        format: wgpu::TextureFormat::Depth32Float,
++        format,
+         usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
+         view_formats: &[],
+         texture_binding_view_dimension: None,
+@@ -1243,6 +1254,15 @@ impl super::Renderer {
          set: &Pipelines,
          sprite: &dyn Fn(&str) -> Option<[f32; 4]>,
      ) -> Result<(), String> {
@@ -11953,7 +12194,7 @@ index f5d589585b..15f947699b 100644
  pub type AfterSubmit = Box<dyn FnOnce() + Send>;
  
 diff --git a/crates/horizon-client-render/src/gfx/surface_setup.rs b/crates/horizon-client-render/src/gfx/surface_setup.rs
-index 1af63bf4df..5c5301f0e4 100644
+index 1af63bf4df..72c11147a9 100644
 --- a/crates/horizon-client-render/src/gfx/surface_setup.rs
 +++ b/crates/horizon-client-render/src/gfx/surface_setup.rs
 @@ -51,15 +51,24 @@ pub(super) fn set_up_surface(
@@ -12064,7 +12305,7 @@ index 1af63bf4df..5c5301f0e4 100644
      let opened = None;
      let opened = match opened {
          Some(opened) => opened,
-@@ -294,14 +309,44 @@ pub(super) async fn open_adapter(
+@@ -294,14 +309,48 @@ pub(super) async fn open_adapter(
          horizon_hdr::vulkan_interop::record_granted_from_device(&device);
      }
      let device_lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -12087,7 +12328,11 @@ index 1af63bf4df..5c5301f0e4 100644
 +                wgpu::Error::Validation { .. } if memory.load(Ordering::Acquire) => {
 +                    log::debug!("Horizon renderer: validation on an exhausted FL9_1 device: {error}");
 +                }
-+                _ => panic!("wgpu error: {error}\n"),
++                _ => {
++                    log::error!("Horizon renderer: uncaptured FL9_1 wgpu error: {error}");
++                    log::logger().flush();
++                    panic!("wgpu error: {error}\n");
++                }
 +            }
 +        }));
 +    }
@@ -12110,7 +12355,7 @@ index 1af63bf4df..5c5301f0e4 100644
      });
      let configured = match (surface, caps) {
          (Some(surface), Some(caps)) => Some(
-@@ -324,6 +369,7 @@ pub(super) async fn open_adapter(
+@@ -324,6 +373,7 @@ pub(super) async fn open_adapter(
          device,
          queue,
          device_lost,
@@ -12119,10 +12364,10 @@ index 1af63bf4df..5c5301f0e4 100644
      })
  }
 diff --git a/crates/horizon-client-render/src/gfx/terrain_model.rs b/crates/horizon-client-render/src/gfx/terrain_model.rs
-index 45ad198f0e..4452fceb65 100644
+index 45ad198f0e..65877a5ba8 100644
 --- a/crates/horizon-client-render/src/gfx/terrain_model.rs
 +++ b/crates/horizon-client-render/src/gfx/terrain_model.rs
-@@ -16,15 +16,42 @@ pub(super) fn pipelines(
+@@ -16,15 +16,44 @@ pub(super) fn pipelines(
      shader: &wgpu::ShaderModule,
      (format, linear): (wgpu::TextureFormat, bool),
      sprite_constants: &[(&str, f64)],
@@ -12155,7 +12400,10 @@ index 45ad198f0e..4452fceb65 100644
 +            constants.extend(super::linear_blend::frame_constants(format, linear));
 +        }
          constants.push(("NATIVE_MODEL_ALPHA_CUTOFF", [0.0, 0.1, 0.5, 0.1][i]));
-         constants.push(("NATIVE_MODEL_TRANSLUCENT", f64::from(u8::from(i == 3))));
+-        constants.push(("NATIVE_MODEL_TRANSLUCENT", f64::from(u8::from(i == 3))));
++        if !fl91 {
++            constants.push(("NATIVE_MODEL_TRANSLUCENT", f64::from(u8::from(i == 3))));
++        }
          // The ordinary Vertex ABI is unchanged. This material's private payload uses
          // normal's four bytes for a float z, and glint UV for float normal x/y.
 -        let attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32,3=>Unorm8x4,4=>Uint8x4,5=>Uint32,6=>Float32x2];
@@ -12167,7 +12415,7 @@ index 45ad198f0e..4452fceb65 100644
          device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
              label: Some(
                  [
-@@ -53,7 +80,7 @@ pub(super) fn pipelines(
+@@ -53,7 +82,7 @@ pub(super) fn pipelines(
                  ..Default::default()
              },
              depth_stencil: Some(wgpu::DepthStencilState {
@@ -13932,7 +14180,7 @@ index b7213c964f..f3a0b80458 100644
  @group(0) @binding(8) var<uniform> params: Params;
  
 diff --git a/crates/horizon-client-render/src/hud.rs b/crates/horizon-client-render/src/hud.rs
-index c4fa9bb65d..c5c2361bc1 100644
+index c4fa9bb65d..22f1746b6b 100644
 --- a/crates/horizon-client-render/src/hud.rs
 +++ b/crates/horizon-client-render/src/hud.rs
 @@ -118,9 +118,8 @@ pub struct HudAtlas {
@@ -14397,6 +14645,15 @@ index c4fa9bb65d..c5c2361bc1 100644
          let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
              label: Some("HUD layout"),
              bind_group_layouts: &[Some(&layout)],
+@@ -4283,7 +4460,7 @@ impl HudRenderer {
+                 },
+                 primitive: Default::default(),
+                 depth_stencil: depth.map(|(compare, write)| wgpu::DepthStencilState {
+-                    format: wgpu::TextureFormat::Depth32Float,
++                    format: depth_format,
+                     depth_write_enabled: Some(write),
+                     depth_compare: Some(compare),
+                     stencil: Default::default(),
 @@ -4296,15 +4473,15 @@ impl HudRenderer {
                      compilation_options: Default::default(),
                      targets: &[Some(wgpu::ColorTargetState {
@@ -14545,10 +14802,10 @@ index a6170a8826..fc6ccbcef1 100644
          for (rect, animation, previous) in &mut self.sprite_animations {
 diff --git a/crates/horizon-client-render/src/hud_fl91.wgsl b/crates/horizon-client-render/src/hud_fl91.wgsl
 new file mode 100644
-index 0000000000..ddd627109f
+index 0000000000..7f42f1618e
 --- /dev/null
 +++ b/crates/horizon-client-render/src/hud_fl91.wgsl
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,136 @@
 +// Pure-float FL9_1 HUD, crosshair, vignette, and end-portal shaders.
 +// Uses up to 6 virtual-atlas tiles + 2 glint textures (8 textures total per fragment stage).
 +
@@ -14644,6 +14901,18 @@ index 0000000000..ddd627109f
 +        discard;
 +    }
 +    return c;
++}
++
++@fragment fn fs_picture(in: Out) -> @location(0) vec4<f32> {
++    let c = hud_sample_atlas(in.uv) * in.color;
++    if c.a < 0.004 {
++        discard;
++    }
++    return c;
++}
++
++@fragment fn fs_channel_delta(in: Out) -> @location(0) vec4<f32> {
++    return hud_sample_atlas(in.uv) * in.color;
 +}
 +
 +@fragment fn fs_vignette(in: Out) -> @location(0) vec4<f32> {
@@ -15815,10 +16084,10 @@ index 4e8c72c332..6306096717 100644
      /// walk `light_region` makes without its snapshot.
 diff --git a/crates/horizon-client-render/src/terrain_fl91.wgsl b/crates/horizon-client-render/src/terrain_fl91.wgsl
 new file mode 100644
-index 0000000000..dc48c28e11
+index 0000000000..b5d43773e6
 --- /dev/null
 +++ b/crates/horizon-client-render/src/terrain_fl91.wgsl
-@@ -0,0 +1,505 @@
+@@ -0,0 +1,509 @@
 +// Pure-float FL9_1 terrain, native-fluid/model, sky, sunrise, and line shaders.
 +// Self-contained: no integer operations, @interpolate(flat), vertex textures,
 +// textureDimensions, textureLoad, textureSampleLevel, or derivatives.
@@ -16245,6 +16514,10 @@ index 0000000000..dc48c28e11
 +
 +@vertex fn vs_sunrise(@location(0) clip: vec4<f32>, @location(1) weight: f32) -> SunriseOut {
 +    return SunriseOut(clip, weight);
++}
++
++@vertex fn vs_sunrise_depth(@location(0) clip: vec4<f32>, @location(1) weight: f32) -> SunriseOut {
++    return SunriseOut(vec4(clip.xy, 0.0, clip.w), weight);
 +}
 +
 +@fragment fn fs_sunrise(in: SunriseOut) -> @location(0) vec4<f32> {
@@ -161701,10 +161974,10 @@ index 0000000000..45b6dedf8c
 +}
 diff --git a/uwp/game-bridge/Cargo.lock b/uwp/game-bridge/Cargo.lock
 new file mode 100644
-index 0000000000..607c2b389d
+index 0000000000..4f52af599f
 --- /dev/null
 +++ b/uwp/game-bridge/Cargo.lock
-@@ -0,0 +1,6406 @@
+@@ -0,0 +1,6404 @@
 +# This file is automatically @generated by Cargo.
 +# It is not intended for manual editing.
 +version = 4
@@ -162071,7 +162344,7 @@ index 0000000000..607c2b389d
 + "maybe-owned",
 + "rustix 1.1.6",
 + "rustix-linux-procfs",
-+ "windows-sys 0.52.0",
++ "windows-sys 0.59.0",
 + "winx",
 +]
 +
@@ -166799,8 +167072,6 @@ index 0000000000..607c2b389d
 +[[package]]
 +name = "ureq"
 +version = "2.12.1"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "02d1a66277ed75f640d608235660df48c8e3c19f3b4edb6a263315626cc3c01d"
 +dependencies = [
 + "base64",
 + "log",
@@ -167605,8 +167876,6 @@ index 0000000000..607c2b389d
 +[[package]]
 +name = "windows-sys"
 +version = "0.52.0"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
 +dependencies = [
 + "windows-targets",
 +]
@@ -167614,8 +167883,6 @@ index 0000000000..607c2b389d
 +[[package]]
 +name = "windows-sys"
 +version = "0.59.0"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 +dependencies = [
 + "windows-targets",
 +]
@@ -167623,8 +167890,6 @@ index 0000000000..607c2b389d
 +[[package]]
 +name = "windows-sys"
 +version = "0.61.2"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 +dependencies = [
 + "windows-link",
 +]
@@ -167896,8 +168161,6 @@ index 0000000000..607c2b389d
 +[[package]]
 +name = "xxhash-rust"
 +version = "0.8.21"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 +
 +[[package]]
 +name = "yoke"
@@ -168111,12 +168374,20 @@ index 0000000000..607c2b389d
 +dependencies = [
 + "zune-core",
 +]
++
++[[patch.unused]]
++name = "schannel"
++version = "0.1.30"
++
++[[patch.unused]]
++name = "windows-sys"
++version = "0.60.2"
 diff --git a/uwp/game-bridge/Cargo.toml b/uwp/game-bridge/Cargo.toml
 new file mode 100644
-index 0000000000..d02f7add03
+index 0000000000..bea001edd0
 --- /dev/null
 +++ b/uwp/game-bridge/Cargo.toml
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,81 @@
 +[package]
 +name = "horizon-uwp-game-bridge"
 +version = "0.1.0"
@@ -168194,6 +168465,9 @@ index 0000000000..d02f7add03
 +# rustc 1.99.1 / LLVM 23.1.1 hits SmallVector capacity overflow on horizon-client-render
 +# at opt-level = 3, 2 (even with vectorizers disabled), and "s"; opt-level = "z" builds cleanly.
 +[profile.release.package.horizon-client-render]
++opt-level = "z"
++# LLVM 23 on thumbv7a-uwp-windows-msvc stalls >35m compiling horizon-mod-vocab at opt-level = 3.
++[profile.release.package.horizon-mod-vocab]
 +opt-level = "z"
 diff --git a/uwp/game-bridge/README.md b/uwp/game-bridge/README.md
 new file mode 100644
@@ -168287,10 +168561,10 @@ index 0000000000..b810963cfb
 +}
 diff --git a/uwp/game-bridge/src/lib.rs b/uwp/game-bridge/src/lib.rs
 new file mode 100644
-index 0000000000..023956f5ee
+index 0000000000..4fc082deb9
 --- /dev/null
 +++ b/uwp/game-bridge/src/lib.rs
-@@ -0,0 +1,1398 @@
+@@ -0,0 +1,1415 @@
 +//! C ABI for embedding the actual Horizon game loop in a UWP host.
 +
 +#[cfg(all(target_vendor = "uwp", feature = "mcp"))]
@@ -168833,6 +169107,7 @@ index 0000000000..023956f5ee
 +#[cfg(all(target_vendor = "uwp", feature = "xaml-shell"))]
 +unsafe extern "C" {
 +    fn horizon_uwp_trace_shell_event(message: *const std::ffi::c_char);
++    fn horizon_uwp_detach_game_swapchain() -> i32;
 +}
 +
 +#[cfg(all(target_vendor = "uwp", feature = "xaml-shell"))]
@@ -168967,15 +169242,31 @@ index 0000000000..023956f5ee
 +    trace_renderer_probe(&format!("{label} probe: surface configuration starting"));
 +    surface.configure(&device, &configuration);
 +    trace_renderer_probe(&format!("{label} probe: surface configured"));
-+    let frame = match surface.get_current_texture() {
++    let presented = match surface.get_current_texture() {
 +        wgpu::CurrentSurfaceTexture::Success(frame)
-+        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-+        _ => return 0,
++        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
++            trace_renderer_probe(&format!("{label} probe: frame acquired"));
++            queue.present(frame);
++            trace_renderer_probe(&format!("{label} probe: frame presented"));
++            1
++        }
++        _ => 0,
 +    };
-+    trace_renderer_probe(&format!("{label} probe: frame acquired"));
-+    queue.present(frame);
-+    trace_renderer_probe(&format!("{label} probe: frame presented"));
-+    1
++    let _ = device.poll(wgpu::PollType::Wait {
++        submission_index: None,
++        timeout: None,
++    });
++    if matches!(renderer, 2 | 3) {
++        let _ = unsafe { horizon_uwp_detach_game_swapchain() };
++        trace_renderer_probe(&format!("{label} probe: surface detached"));
++    }
++    drop(surface);
++    drop(queue);
++    drop(device);
++    drop(adapter);
++    drop(instance);
++    trace_renderer_probe(&format!("{label} probe: teardown complete"));
++    presented
 +}
 +
 +// A device and swap chain alone do not prove that the D3D12 driver can compile
@@ -169691,10 +169982,10 @@ index 0000000000..023956f5ee
 +}
 diff --git a/uwp/game-bridge/src/mcp.rs b/uwp/game-bridge/src/mcp.rs
 new file mode 100644
-index 0000000000..d2bb6406b4
+index 0000000000..4e90e45634
 --- /dev/null
 +++ b/uwp/game-bridge/src/mcp.rs
-@@ -0,0 +1,4890 @@
+@@ -0,0 +1,4891 @@
 +//! Native MCP connection entry point. Runs only on the listener's worker threads.
 +//!
 +//! This early diagnostic does not assert that a game command has executed.
@@ -170127,7 +170418,7 @@ index 0000000000..d2bb6406b4
 +
 +#[cfg(any(target_vendor = "uwp", test))]
 +#[allow(dead_code)]
-+#[path = "../../../crates/horizon-client/src/bin/horizon-ctl/commands.rs"]
++#[path = "../../../crates/horizon-ctl/src/commands.rs"]
 +mod commands;
 +
 +#[cfg(any(target_vendor = "uwp", test))]
@@ -170972,6 +171263,7 @@ index 0000000000..d2bb6406b4
 +            Some(horizon_client::control::Request {
 +                line: work.line,
 +                reply: work.reply,
++                cancelled: work.cancelled,
 +            }),
 +            false,
 +        );

@@ -430,7 +430,7 @@ static CLOCK: OnceLock<std::time::Instant> = OnceLock::new();
 
 #[cfg(any(target_vendor = "uwp", test))]
 #[allow(dead_code)]
-#[path = "../../../crates/horizon-client/src/bin/horizon-ctl/commands.rs"]
+#[path = "../../../crates/horizon-ctl/src/commands.rs"]
 mod commands;
 
 #[cfg(any(target_vendor = "uwp", test))]
@@ -1275,6 +1275,7 @@ fn poll_game(no_ai: bool, ready: bool) -> (Option<horizon_client::control::Reque
             Some(horizon_client::control::Request {
                 line: work.line,
                 reply: work.reply,
+                cancelled: work.cancelled,
             }),
             false,
         );

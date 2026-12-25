@@ -540,6 +540,7 @@ fn take_touch_gyro() -> Option<(f32, f32, i32)> {
 #[cfg(all(target_vendor = "uwp", feature = "xaml-shell"))]
 unsafe extern "C" {
     fn horizon_uwp_trace_shell_event(message: *const std::ffi::c_char);
+    fn horizon_uwp_detach_game_swapchain() -> i32;
 }
 
 #[cfg(all(target_vendor = "uwp", feature = "xaml-shell"))]
@@ -674,15 +675,34 @@ pub unsafe extern "C" fn horizon_uwp_probe_renderer(
     trace_renderer_probe(&format!("{label} probe: surface configuration starting"));
     surface.configure(&device, &configuration);
     trace_renderer_probe(&format!("{label} probe: surface configured"));
-    let frame = match surface.get_current_texture() {
+    let presented = match surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(frame)
-        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-        _ => return 0,
+        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+            trace_renderer_probe(&format!("{label} probe: frame acquired"));
+            queue.present(frame);
+            trace_renderer_probe(&format!("{label} probe: frame presented"));
+            1
+        }
+        _ => 0,
     };
-    trace_renderer_probe(&format!("{label} probe: frame acquired"));
-    queue.present(frame);
-    trace_renderer_probe(&format!("{label} probe: frame presented"));
-    1
+    // Drain GPU work and detach from the XAML SwapChainPanel before dropping
+    // the surface, and drop the surface before the queue and device so DX12/DX11
+    // swapchain teardown never references a freed or in-flight command queue.
+    let _ = device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: None,
+    });
+    if matches!(renderer, 2 | 3) {
+        let _ = unsafe { horizon_uwp_detach_game_swapchain() };
+        trace_renderer_probe(&format!("{label} probe: surface detached"));
+    }
+    drop(surface);
+    drop(queue);
+    drop(device);
+    drop(adapter);
+    drop(instance);
+    trace_renderer_probe(&format!("{label} probe: teardown complete"));
+    presented
 }
 
 // A device and swap chain alone do not prove that the D3D12 driver can compile
