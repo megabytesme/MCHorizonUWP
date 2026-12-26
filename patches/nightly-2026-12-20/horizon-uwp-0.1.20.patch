@@ -8771,10 +8771,10 @@ index 6969854b7c..c4e6b6920d 100644
          frame: &wgpu::TextureView,
 diff --git a/crates/horizon-client-render/src/gfx/fl91.rs b/crates/horizon-client-render/src/gfx/fl91.rs
 new file mode 100644
-index 0000000000..9f0c9220d5
+index 0000000000..42199be908
 --- /dev/null
 +++ b/crates/horizon-client-render/src/gfx/fl91.rs
-@@ -0,0 +1,1635 @@
+@@ -0,0 +1,1637 @@
 +//! Direct3D 11 Feature Level 9_1 compatibility types, atlases, and helpers.
 +//!
 +//! FL9_1 restricts texture dimensions (2048 2D, 512 cube), omits 2D texture
@@ -8841,6 +8841,8 @@ index 0000000000..9f0c9220d5
 +impl Fl91Caps {
 +    pub(super) fn uses_fl91(backend: wgpu::Backend) -> bool {
 +        backend == wgpu::Backend::Dx11
++            || std::env::var_os("HORIZON_FORCE_FL91").is_some_and(|v| v == "1")
++            || std::env::var_os("WGPU_DX11_FORCE_FL9_1").is_some_and(|v| v == "1")
 +    }
 +
 +    pub fn from_adapter(adapter: &wgpu::Adapter) -> Self {
@@ -11920,7 +11922,7 @@ index d1f3e396ae..b426133794 100644
      }
  }
 diff --git a/crates/horizon-client-render/src/gfx/screenshot.rs b/crates/horizon-client-render/src/gfx/screenshot.rs
-index 8677295242..3b6b66b321 100644
+index 8677295242..ee0c34afd3 100644
 --- a/crates/horizon-client-render/src/gfx/screenshot.rs
 +++ b/crates/horizon-client-render/src/gfx/screenshot.rs
 @@ -133,6 +133,42 @@ impl PendingScreenshot {
@@ -11966,7 +11968,17 @@ index 8677295242..3b6b66b321 100644
      /// Save an agent capture or world icon to its requested destination.
      pub fn save(&self) -> Result<[u32; 2]> {
          self.save_with_details().map(|saved| saved.size)
-@@ -275,8 +311,8 @@ fn write_png(image: &mod_api::ScreenshotImage, path: &Path) -> Result<()> {
+@@ -147,6 +183,9 @@ impl PendingScreenshot {
+     /// Save a capture and report the HDR sibling only when its write succeeds.
+     pub fn save_with_details(&self) -> Result<SavedScreenshot> {
+         let image = self.rgba()?;
++        if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
++            std::fs::create_dir_all(parent)?;
++        }
+         if self.no_replace {
+             publish_new(&self.path, |temp| write_png(image, temp))?;
+             let hdr_path = self.hdr.as_ref().and_then(|hdr| {
+@@ -275,8 +314,8 @@ fn write_png(image: &mod_api::ScreenshotImage, path: &Path) -> Result<()> {
  }
  
  /// Write a file through `write` into a new temporary file beside `path`, then publish
@@ -11977,7 +11989,7 @@ index 8677295242..3b6b66b321 100644
  /// The temporary file is removed in every case: nothing partial is left behind.
  pub(super) fn publish_new(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
      static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-@@ -293,7 +329,11 @@ pub(super) fn publish_new(path: &Path, write: impl FnOnce(&Path) -> Result<()>)
+@@ -293,7 +332,11 @@ pub(super) fn publish_new(path: &Path, write: impl FnOnce(&Path) -> Result<()>)
              Err(e) => return Err(e.into()),
          }
      };
@@ -11990,7 +12002,7 @@ index 8677295242..3b6b66b321 100644
          Ok(()) => Ok(()),
          Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
              log::warn!(
-@@ -304,7 +344,9 @@ pub(super) fn publish_new(path: &Path, write: impl FnOnce(&Path) -> Result<()>)
+@@ -304,7 +347,9 @@ pub(super) fn publish_new(path: &Path, write: impl FnOnce(&Path) -> Result<()>)
          }
          Err(e) => Err(e.into()),
      });
@@ -12001,7 +12013,7 @@ index 8677295242..3b6b66b321 100644
          log::warn!(
              "Horizon renderer: couldn't remove the temporary screenshot {}: {e}",
              temp.display()
-@@ -313,6 +355,70 @@ pub(super) fn publish_new(path: &Path, write: impl FnOnce(&Path) -> Result<()>)
+@@ -313,6 +358,70 @@ pub(super) fn publish_new(path: &Path, write: impl FnOnce(&Path) -> Result<()>)
      published
  }
  
@@ -14180,7 +14192,7 @@ index b7213c964f..f3a0b80458 100644
  @group(0) @binding(8) var<uniform> params: Params;
  
 diff --git a/crates/horizon-client-render/src/hud.rs b/crates/horizon-client-render/src/hud.rs
-index c4fa9bb65d..22f1746b6b 100644
+index c4fa9bb65d..1f3592740d 100644
 --- a/crates/horizon-client-render/src/hud.rs
 +++ b/crates/horizon-client-render/src/hud.rs
 @@ -118,9 +118,8 @@ pub struct HudAtlas {
@@ -14408,24 +14420,7 @@ index c4fa9bb65d..22f1746b6b 100644
 -                        multisampled: false,
 -                    },
 -                    count: None,
-+        {
-+            let mut mapped = uniform
-+                .get_mapped_range_mut(..)
-+                .map_err(|error| format!("could not map the HUD uniform buffer: {error}"))?;
-+            mapped
-+                .slice(..initial_uniform_bytes.len())
-+                .copy_from_slice(&initial_uniform_bytes);
-+        }
-+        uniform.unmap();
-+        let (layout, group) = if let Some(tiled) = &tiled_atlas {
-+            let tex_entry = |binding| wgpu::BindGroupLayoutEntry {
-+                binding,
-+                visibility: wgpu::ShaderStages::FRAGMENT,
-+                ty: wgpu::BindingType::Texture {
-+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-+                    view_dimension: wgpu::TextureViewDimension::D2,
-+                    multisampled: false,
-                 },
+-                },
 -                wgpu::BindGroupLayoutEntry {
 -                    binding: 4,
 -                    visibility: wgpu::ShaderStages::FRAGMENT,
@@ -14457,6 +14452,27 @@ index c4fa9bb65d..22f1746b6b 100644
 -                wgpu::BindGroupEntry {
 -                    binding: 0,
 -                    resource: uniform.as_entire_binding(),
++        {
++            let mut mapped = uniform
++                .get_mapped_range_mut(..)
++                .map_err(|error| format!("could not map the HUD uniform buffer: {error}"))?;
++            mapped
++                .slice(..initial_uniform_bytes.len())
++                .copy_from_slice(&initial_uniform_bytes);
++        }
++        uniform.unmap();
++        let (layout, group) = if let Some(tiled) = &tiled_atlas {
++            let tex_entry = |binding| wgpu::BindGroupLayoutEntry {
++                binding,
++                visibility: wgpu::ShaderStages::FRAGMENT,
++                ty: wgpu::BindingType::Texture {
++                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
++                    view_dimension: wgpu::TextureViewDimension::D2,
++                    multisampled: false,
+                 },
+-                wgpu::BindGroupEntry {
+-                    binding: 1,
+-                    resource: wgpu::BindingResource::TextureView(view),
 +                count: None,
 +            };
 +            let samp_entry = |binding| wgpu::BindGroupLayoutEntry {
@@ -14499,10 +14515,6 @@ index c4fa9bb65d..22f1746b6b 100644
 +            }
 +            group_entries.extend([
                  wgpu::BindGroupEntry {
--                    binding: 1,
--                    resource: wgpu::BindingResource::TextureView(view),
--                },
--                wgpu::BindGroupEntry {
 -                    binding: 2,
 +                    binding: 7,
                      resource: wgpu::BindingResource::Sampler(&sampler),
@@ -14645,7 +14657,13 @@ index c4fa9bb65d..22f1746b6b 100644
          let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
              label: Some("HUD layout"),
              bind_group_layouts: &[Some(&layout)],
-@@ -4283,7 +4460,7 @@ impl HudRenderer {
+@@ -4278,12 +4455,12 @@ impl HudRenderer {
+                     buffers: &[Some(wgpu::VertexBufferLayout {
+                         array_stride: std::mem::size_of::<HudVertex>() as u64,
+                         step_mode: wgpu::VertexStepMode::Vertex,
+-                        attributes: &attributes,
++                        attributes: if fl91 { &attributes[..5] } else { &attributes },
+                     })],
                  },
                  primitive: Default::default(),
                  depth_stencil: depth.map(|(compare, write)| wgpu::DepthStencilState {
@@ -14729,7 +14747,7 @@ index c4fa9bb65d..22f1746b6b 100644
              for p in patches {
                  if p.x.saturating_add(p.width) <= texture.width()
                      && p.y.saturating_add(p.height) <= texture.height()
-@@ -4628,20 +4822,15 @@ impl HudRenderer {
+@@ -4628,21 +4822,26 @@ impl HudRenderer {
              0,
              bytemuck::cast_slice(&batch.vertices),
          );
@@ -14757,9 +14775,20 @@ index c4fa9bb65d..22f1746b6b 100644
 +            batch.end_portal,
 +            batch.glint_colour,
          );
++        if let Some(tiled) = &self.tiled_atlas {
++            let fl91_uniform = crate::gfx::fl91::Fl91HudUniform {
++                size: hud_uniform.size,
++                end_portal: hud_uniform.end_portal,
++                atlas_grid: tiled.grid_uniform(),
++            };
++            uploads.buffer(encoder, &self.uniform, 0, bytemuck::bytes_of(&fl91_uniform));
++        } else {
++            uploads.buffer(encoder, &self.uniform, 0, bytemuck::bytes_of(&hud_uniform));
++        }
          for pack in [
              &self.pack_text,
-@@ -6505,13 +6694,26 @@ mod tests {
+             &self.pack_text_grayscale,
+@@ -6505,13 +6704,26 @@ mod tests {
          let built = atlas.pixels.clone();
          atlas.pack_pixels();
          assert!(atlas.pixels.is_empty());
@@ -18555,6 +18584,34 @@ index 58afa4711b..1c99ccb75c 100644
          self.pad_move_for_tick(external_server)
      }
  
+diff --git a/crates/horizon-client/src/game/interface/screenshot_writer.rs b/crates/horizon-client/src/game/interface/screenshot_writer.rs
+index 701646296d..98870e261e 100644
+--- a/crates/horizon-client/src/game/interface/screenshot_writer.rs
++++ b/crates/horizon-client/src/game/interface/screenshot_writer.rs
+@@ -61,6 +61,23 @@ impl Game<'_> {
+     pub(super) fn complete_screenshot_result(&mut self) {
+         self.poll_screenshot_writes();
+         let mut consumed = !self.ui.screenshot_messages.is_empty();
++        #[cfg(target_vendor = "uwp")]
++        if self.pending_mcp_screenshot {
++            let taken = self.renderer.as_mut().and_then(|r| r.screenshot_result.take());
++            if let Some(result) = taken {
++                self.pending_mcp_screenshot = false;
++                if let Some(pending) = self.pending_screenshot.take() {
++                    let reply = match result {
++                        Ok(shot) => shot
++                            .mcp_png_json()
++                            .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string()),
++                        Err(e) => serde_json::json!({ "error": e }).to_string(),
++                    };
++                    let _ = pending.reply.send(reply);
++                }
++            }
++            return;
++        }
+         let finished = self
+             .renderer
+             .as_mut()
 diff --git a/crates/horizon-client/src/game/interface/shader_packs.rs b/crates/horizon-client/src/game/interface/shader_packs.rs
 index de2931c0fc..ccdbd4244c 100644
 --- a/crates/horizon-client/src/game/interface/shader_packs.rs
@@ -169982,7 +170039,7 @@ index 0000000000..4fc082deb9
 +}
 diff --git a/uwp/game-bridge/src/mcp.rs b/uwp/game-bridge/src/mcp.rs
 new file mode 100644
-index 0000000000..4e90e45634
+index 0000000000..ec67083909
 --- /dev/null
 +++ b/uwp/game-bridge/src/mcp.rs
 @@ -0,0 +1,4891 @@
@@ -171572,7 +171629,7 @@ index 0000000000..4e90e45634
 +        let port = self.get("mcp.listen.port.v1")?.ok_or_else(unavailable)?;
 +        let address: std::net::Ipv4Addr = address.parse().map_err(|_| unavailable())?;
 +        let port: u16 = port.parse().map_err(|_| unavailable())?;
-+        if !address.is_private() || port == 0 {
++        if !(address.is_private() || address.is_loopback()) || port == 0 {
 +            return Err(unavailable());
 +        }
 +        Ok(if port == 443 {
@@ -190313,7 +190370,7 @@ index 0000000000..0f4fce24c3
 +}
 diff --git a/uwp/mcp/host/McpListener.cpp b/uwp/mcp/host/McpListener.cpp
 new file mode 100644
-index 0000000000..8759b92211
+index 0000000000..4431c149a3
 --- /dev/null
 +++ b/uwp/mcp/host/McpListener.cpp
 @@ -0,0 +1,220 @@
@@ -190387,7 +190444,7 @@ index 0000000000..8759b92211
 +
 +bool private_address(const IN_ADDR &address) {
 +    auto n = ntohl(address.s_addr);
-+    return (n >> 24) == 10 || (n >> 20) == 0xac1 || (n >> 16) == 0xc0a8;
++    return (n >> 24) == 10 || (n >> 24) == 127 || (n >> 20) == 0xac1 || (n >> 16) == 0xc0a8;
 +}
 +bool wait_socket(Connection &c, bool writing) {
 +    while (!c.service->stopping.load()) {
@@ -217778,10 +217835,10 @@ index 0000000000..8060ded051
 +}
 diff --git a/uwp/pregame/host/XamlShell.cpp b/uwp/pregame/host/XamlShell.cpp
 new file mode 100644
-index 0000000000..8760947ba3
+index 0000000000..2cb505bb56
 --- /dev/null
 +++ b/uwp/pregame/host/XamlShell.cpp
-@@ -0,0 +1,5108 @@
+@@ -0,0 +1,5112 @@
 +// Native UWP XAML shell. Windows Mobile reuses the primary CoreWindow for the game.
 +#using <Microsoft.UI.Xaml.winmd>
 +#include <windows.h>
@@ -218554,7 +218611,7 @@ index 0000000000..8760947ba3
 +        case 0: return L"Direct3D 11 (native, feature level 9_1)";
 +        case 1: return L"ANGLE (OpenGL ES 3.0)";
 +        case 2: return L"Direct3D 12";
-+        case 3: return L"Direct3D 11 (wgpu, feature level 9_1)";
++        case 3: return L"Direct3D 11 (wgpu, auto feature level / FL9_1 contract)";
 +        default: return L"Unknown renderer";
 +    }
 +}
@@ -218565,6 +218622,10 @@ index 0000000000..8760947ba3
 +    return 2;
 +#elif defined(HORIZON_UWP_DEFAULT_RENDERER_ANGLE)
 +    return 1;
++#elif defined(_M_ARM) && defined(HORIZON_UWP_WGPU_D3D11)
++    return 3;
++#elif !defined(_M_ARM) && defined(HORIZON_UWP_DX12)
++    return 2;
 +#elif defined(HORIZON_UWP_NATIVE_D3D11)
 +    return 0;
 +#elif defined(HORIZON_UWP_WGPU_D3D11)

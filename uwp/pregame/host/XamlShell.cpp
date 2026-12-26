@@ -770,7 +770,7 @@ Platform::String^ renderer_label(unsigned renderer) {
         case 0: return L"Direct3D 11 (native, feature level 9_1)";
         case 1: return L"ANGLE (OpenGL ES 3.0)";
         case 2: return L"Direct3D 12";
-        case 3: return L"Direct3D 11 (wgpu, feature level 9_1)";
+        case 3: return L"Direct3D 11 (wgpu, auto feature level / FL9_1 contract)";
         default: return L"Unknown renderer";
     }
 }
@@ -781,6 +781,10 @@ unsigned default_renderer() {
     return 2;
 #elif defined(HORIZON_UWP_DEFAULT_RENDERER_ANGLE)
     return 1;
+#elif defined(_M_ARM) && defined(HORIZON_UWP_WGPU_D3D11)
+    return 3;
+#elif !defined(_M_ARM) && defined(HORIZON_UWP_DX12)
+    return 2;
 #elif defined(HORIZON_UWP_NATIVE_D3D11)
     return 0;
 #elif defined(HORIZON_UWP_WGPU_D3D11)

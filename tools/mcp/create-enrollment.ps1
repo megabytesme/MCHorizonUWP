@@ -11,7 +11,7 @@ if ($Operation -eq 'enroll') {
     $ip = $null
     if (-not [Net.IPAddress]::TryParse($Address, [ref]$ip) -or $ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { throw 'Supply the device private IPv4 address.' }
     $octets = $ip.GetAddressBytes()
-    if (-not ($octets[0] -eq 10 -or ($octets[0] -eq 172 -and $octets[1] -ge 16 -and $octets[1] -le 31) -or ($octets[0] -eq 192 -and $octets[1] -eq 168))) { throw 'Address must be RFC1918 private IPv4.' }
+    if (-not ($octets[0] -eq 10 -or $octets[0] -eq 127 -or ($octets[0] -eq 172 -and $octets[1] -ge 16 -and $octets[1] -le 31) -or ($octets[0] -eq 192 -and $octets[1] -eq 168))) { throw 'Address must be RFC1918 private or loopback IPv4.' }
 }
 $public = Get-Content -LiteralPath $PublicFile -Raw | ConvertFrom-Json
 if ($public.version -ne 1 -or -not $public.public_key) { throw 'Invalid device enrollment public key.' }

@@ -68,7 +68,7 @@ std::unique_ptr<Service> running;
 
 bool private_address(const IN_ADDR &address) {
     auto n = ntohl(address.s_addr);
-    return (n >> 24) == 10 || (n >> 20) == 0xac1 || (n >> 16) == 0xc0a8;
+    return (n >> 24) == 10 || (n >> 24) == 127 || (n >> 20) == 0xac1 || (n >> 16) == 0xc0a8;
 }
 bool wait_socket(Connection &c, bool writing) {
     while (!c.service->stopping.load()) {

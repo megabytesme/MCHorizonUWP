@@ -1584,7 +1584,7 @@ impl<S: SecretStore + Clone, B: RecordStore + Clone> OAuthHost<S, B> {
         let port = self.get("mcp.listen.port.v1")?.ok_or_else(unavailable)?;
         let address: std::net::Ipv4Addr = address.parse().map_err(|_| unavailable())?;
         let port: u16 = port.parse().map_err(|_| unavailable())?;
-        if !address.is_private() || port == 0 {
+        if !(address.is_private() || address.is_loopback()) || port == 0 {
             return Err(unavailable());
         }
         Ok(if port == 443 {

@@ -11,6 +11,13 @@ if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Use PowerShell 7 on the desk
 $packages = @(Get-AppxPackage -Name $PackageName | Where-Object { $_.Name -ceq $PackageName })
 if ($packages.Count -ne 1) { throw 'Expected exactly one installed package with that identity.' }
 $localState = Join-Path $env:LOCALAPPDATA (Join-Path 'Packages' (Join-Path $packages[0].PackageFamilyName 'LocalState'))
+if ($Address -match '^127\.') {
+    try {
+        & CheckNetIsolation.exe LoopbackExempt -a "-n=$($packages[0].PackageFamilyName)" | Out-Null
+    } catch {
+        Write-Warning "Could not add UWP loopback exemption automatically: $($_.Exception.Message)"
+    }
+}
 $publicFile = Join-Path $localState 'mcp-enrollment-public.json'
 if (-not (Test-Path -LiteralPath $publicFile -PathType Leaf)) { throw 'Start the MCP-enabled application and wait for its enrollment public key.' }
 & (Join-Path $PSScriptRoot 'create-enrollment.ps1') -PublicFile $publicFile -OutputDirectory $OutputDirectory -Operation $Operation -Address $Address -Port $Port
