@@ -18,7 +18,7 @@ public static class NightlyUwp
     public const string December23MinecraftVersion = "26.4.1";
     internal const int December23PrepareOutputVersion = 6;
     // Reproducible archive of third_party/wgpu-dx11 (31.0.1) with dx12-uwp-hdr-surface, dx12-uwp-hdr-recovery, and arm32-lumia-g1-g2-g3 baked in.
-    internal const string December23WgpuArchiveHash = "fe29e51ac56d6017d7a97d3659deb87199c491f75ad2f1a687196ec8f2d54d1d";
+    internal const string December23WgpuArchiveHash = "fed80dbb0737c12386dfad49d0172ff0cc26cdd468a65dd0191207922f5d01c7";
     // Upstream commit fb1135c6020 switched Horizon from MIT to LGPL-3.0-or-later (2026-11-15).
     internal const string MitLastCommit = "59dff1a36bb3a2308f120480e57a2e01c4ba1aae";
     internal const string LgplStartCommit = "fb1135c6020b09ba8d4645bd70b0a94a405f8ad1";
