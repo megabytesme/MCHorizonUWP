@@ -574,14 +574,20 @@ inline void download_and_install_engine_async(
                         }
                         on_progress(L"Opening Windows App Installer for " + filename + L"...", total_len, total_len, false);
                         auto file = Concurrency::create_task(temp_folder->GetFileAsync(ref new Platform::String(filename.c_str()))).get();
-                        bool launched = false;
-                        try {
-                            launched = Concurrency::create_task(Windows::System::Launcher::LaunchFileAsync(file)).get();
-                        } catch (...) { launched = false; }
-                        if (!launched) {
-                            on_progress(L"App Installer unavailable. Install " + filename + L" via Device Portal.", 0, 0, false);
-                            if (on_need_device_portal) on_need_device_portal();
-                        }
+                        // UWP Launcher::LaunchFileAsync MUST be invoked on the UI CoreDispatcher thread!
+                        auto dispatcher = Windows::ApplicationModel::Core::CoreApplication::MainView->CoreWindow->Dispatcher;
+                        dispatcher->RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,
+                            ref new Windows::UI::Core::DispatchedHandler([file, filename, on_progress, on_need_device_portal]() {
+                                Concurrency::create_task(Windows::System::Launcher::LaunchFileAsync(file)).then(
+                                    [filename, on_progress, on_need_device_portal](Concurrency::task<bool> lt) {
+                                        bool launched = false;
+                                        try { launched = lt.get(); } catch (...) { launched = false; }
+                                        if (!launched) {
+                                            on_progress(L"App Installer unavailable. Install " + filename + L" via Device Portal.", 0, 0, false);
+                                            if (on_need_device_portal) on_need_device_portal();
+                                        }
+                                    }, Concurrency::task_continuation_context::use_arbitrary());
+                            }));
                     } catch (Platform::Exception^ ex) {
                         on_progress(L"Engine download failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
                     } catch (...) {
