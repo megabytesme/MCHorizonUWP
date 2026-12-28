@@ -402,4 +402,163 @@ inline bool extract_zip_filtered(
     return true;
 }
 
+// Builds a portable HZDATA v2 `horizon-data.bin` from `assets/`, `data/`, and
+// `worldgen/structure/` (excluding `.ogg`) so Horizon opens 1 archive handle
+// instead of ~22,000 loose files (dramatically faster boot and lower peak RAM
+// on Windows 10 Mobile / Lumia 950 XL).
+inline bool build_portable_horizon_data_bin(
+    const std::wstring& ver_dir,
+    const std::function<void(uint64_t done, uint64_t total)>& on_progress = nullptr) {
+    auto write_all = [](HANDLE fh, const void* data, size_t len) -> bool {
+        const auto* p = static_cast<const uint8_t*>(data);
+        size_t off = 0;
+        while (off < len) {
+            DWORD chunk = static_cast<DWORD>((std::min)(len - off, static_cast<size_t>(1 << 20)));
+            DWORD wr = 0;
+            if (!WriteFile(fh, p + off, chunk, &wr, nullptr) || wr == 0) return false;
+            off += wr;
+        }
+        return true;
+    };
+    auto pad8 = [](uint64_t n) -> uint64_t { return (n + 7ULL) & ~7ULL; };
+
+    // Read horizon-resources.json
+    const std::wstring src_path = ver_dir + L"\\horizon-resources.json";
+    HANDLE hs = CreateFile2(src_path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+    if (hs == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER src_sz{};
+    if (!GetFileSizeEx(hs, &src_sz) || src_sz.QuadPart <= 0 || src_sz.QuadPart > (4LL << 20)) {
+        CloseHandle(hs);
+        return false;
+    }
+    std::vector<uint8_t> source_bytes(static_cast<size_t>(src_sz.QuadPart));
+    DWORD rd = 0;
+    const bool src_ok = ReadFile(hs, source_bytes.data(), static_cast<DWORD>(source_bytes.size()), &rd, nullptr) &&
+                        rd == source_bytes.size();
+    CloseHandle(hs);
+    if (!src_ok) return false;
+
+    struct PackedItem {
+        std::string rel_utf8;
+        std::wstring full_path;
+        uint64_t size;
+    };
+    std::vector<PackedItem> items;
+    items.reserve(24000);
+
+    std::function<void(const std::wstring&, const std::string&)> walk =
+        [&](const std::wstring& dir_path, const std::string& rel_prefix) {
+            WIN32_FIND_DATAW fd{};
+            HANDLE hf = FindFirstFileExW((dir_path + L"\\*").c_str(), FindExInfoBasic, &fd,
+                                         FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+            if (hf == INVALID_HANDLE_VALUE) return;
+            do {
+                if (fd.cFileName[0] == L'.' &&
+                    (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
+                    continue;
+                }
+                const std::wstring child_w = dir_path + L"\\" + fd.cFileName;
+                int utf8_len = WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, nullptr, 0, nullptr, nullptr);
+                if (utf8_len <= 1) continue;
+                std::string name_u8(static_cast<size_t>(utf8_len - 1), '\0');
+                WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, &name_u8[0], utf8_len - 1, nullptr, nullptr);
+                const std::string rel = rel_prefix.empty() ? name_u8 : (rel_prefix + "/" + name_u8);
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                    walk(child_w, rel);
+                } else {
+                    if (rel.size() >= 4 && rel.compare(rel.size() - 4, 4, ".ogg") == 0) continue;
+                    const uint64_t fsz = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+                    items.push_back(PackedItem{ rel, child_w, fsz });
+                }
+            } while (FindNextFileW(hf, &fd));
+            FindClose(hf);
+        };
+
+    walk(ver_dir + L"\\assets", "assets");
+    walk(ver_dir + L"\\data", "data");
+    walk(ver_dir + L"\\worldgen\\structure", "worldgen/structure");
+    if (items.empty()) return false;
+
+    std::sort(items.begin(), items.end(), [](const PackedItem& a, const PackedItem& b) {
+        return a.rel_utf8 < b.rel_utf8;
+    });
+
+    std::string pool;
+    pool.reserve(items.size() * 64);
+    for (const auto& it : items) pool.append(it.rel_utf8);
+
+    const char root_tag[8] = { 'p', 'o', 'r', 't', 'a', 'b', 'l', 'e' };
+    const uint64_t root_len = 8;
+    const uint64_t source_len = source_bytes.size();
+    const uint64_t pool_len = pool.size();
+    const uint32_t count = static_cast<uint32_t>(items.size());
+    const uint64_t index_len = static_cast<uint64_t>(count) * 24ULL;
+    const uint64_t index_end = 40ULL + pad8(root_len) + pad8(source_len) + index_len + pad8(pool_len);
+
+    const std::wstring out_path = ver_dir + L"\\horizon-data.bin";
+    HANDLE ho = CreateFile2(out_path.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+    if (ho == INVALID_HANDLE_VALUE) return false;
+
+    uint8_t hdr[40] = {};
+    memcpy(hdr, "HZDATA\0\0", 8);
+    const uint32_t ver = 2;
+    memcpy(hdr + 8, &ver, 4);
+    memcpy(hdr + 12, &count, 4);
+    memcpy(hdr + 16, &root_len, 8);
+    memcpy(hdr + 24, &source_len, 8);
+    memcpy(hdr + 32, &pool_len, 8);
+
+    const uint8_t zeros[8] = {};
+    bool ok = write_all(ho, hdr, 40) &&
+              write_all(ho, root_tag, 8) &&
+              write_all(ho, source_bytes.data(), source_bytes.size()) &&
+              write_all(ho, zeros, static_cast<size_t>(pad8(source_len) - source_len));
+
+    if (ok) {
+        std::vector<uint8_t> entry_buf(static_cast<size_t>(index_len));
+        uint32_t name_off = 0;
+        uint64_t data_off = index_end;
+        for (size_t i = 0; i < items.size(); ++i) {
+            const uint32_t nlen = static_cast<uint32_t>(items[i].rel_utf8.size());
+            const uint64_t dlen = items[i].size;
+            uint8_t* e = entry_buf.data() + i * 24;
+            memcpy(e + 0, &name_off, 4);
+            memcpy(e + 4, &nlen, 4);
+            memcpy(e + 8, &data_off, 8);
+            memcpy(e + 16, &dlen, 8);
+            name_off += nlen;
+            data_off += dlen;
+        }
+        ok = write_all(ho, entry_buf.data(), entry_buf.size()) &&
+             write_all(ho, pool.data(), pool.size()) &&
+             write_all(ho, zeros, static_cast<size_t>(pad8(pool_len) - pool_len));
+    }
+
+    if (ok) {
+        std::vector<uint8_t> io_buf(64 * 1024);
+        for (size_t i = 0; i < items.size() && ok; ++i) {
+            if (items[i].size > 0) {
+                HANDLE hi = CreateFile2(items[i].full_path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+                if (hi == INVALID_HANDLE_VALUE) { ok = false; break; }
+                uint64_t rem = items[i].size;
+                while (rem > 0) {
+                    DWORD to_read = static_cast<DWORD>((std::min)(rem, static_cast<uint64_t>(io_buf.size())));
+                    DWORD got = 0;
+                    if (!ReadFile(hi, io_buf.data(), to_read, &got, nullptr) || got == 0) { ok = false; break; }
+                    if (!write_all(ho, io_buf.data(), got)) { ok = false; break; }
+                    rem -= got;
+                }
+                CloseHandle(hi);
+            }
+            if (on_progress && ((i + 1) % 400 == 0 || i + 1 == items.size())) {
+                on_progress(i + 1, items.size());
+            }
+        }
+    }
+
+    CloseHandle(ho);
+    if (!ok) DeleteFileW(out_path.c_str());
+    return ok;
+}
+
 } // namespace horizon_uwp::minizip

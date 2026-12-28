@@ -5091,6 +5091,59 @@ protected:
         horizon_mcp_preparation::Scope preparation_scope(preparation);
         if (!horizon_mcp_preparation::allowed(preparation)) return;
         PROBE_STAGE(L"OnLaunched");
+#if defined(_M_ARM) && !defined(_M_ARM64)
+        // Bound worker thread pools on 32-bit Windows 10 Mobile so 8 MB stacks + parallel
+        // asset/world loaders stay safely within system commit limits (2.8 GB on Lumia 950 XL).
+        _wputenv_s(L"HORIZON_JOB_THREADS", L"2");
+        _wputenv_s(L"HORIZON_SAVE_THREADS", L"1");
+#endif
+        // Log UWP AppMemoryUsageLimit and attach crash trace for diagnostics
+        try {
+            const uint64_t limMB = Windows::System::MemoryManager::AppMemoryUsageLimit / (1024ULL * 1024ULL);
+            const uint64_t curMB = Windows::System::MemoryManager::AppMemoryUsage / (1024ULL * 1024ULL);
+            char mem_msg[128];
+            sprintf_s(mem_msg, "AppMemory: cur=%lluMB limit=%lluMB",
+                static_cast<unsigned long long>(curMB), static_cast<unsigned long long>(limMB));
+            horizon_uwp_trace_shell_event(mem_msg);
+            static bool hooked_mem = false;
+            if (!hooked_mem) {
+                hooked_mem = true;
+                Windows::System::MemoryManager::AppMemoryUsageIncreased += ref new Windows::Foundation::EventHandler<Platform::Object^>([](Platform::Object^, Platform::Object^) {
+                    char m[128];
+                    sprintf_s(m, "AppMemoryIncreased: level=%d cur=%lluMB limit=%lluMB",
+                        static_cast<int>(Windows::System::MemoryManager::AppMemoryUsageLevel),
+                        static_cast<unsigned long long>(Windows::System::MemoryManager::AppMemoryUsage / (1024ULL * 1024ULL)),
+                        static_cast<unsigned long long>(Windows::System::MemoryManager::AppMemoryUsageLimit / (1024ULL * 1024ULL)));
+                    horizon_uwp_trace_shell_event(m);
+                });
+                Application::Current->UnhandledException += ref new UnhandledExceptionEventHandler([](Platform::Object^, UnhandledExceptionEventArgs^ e) {
+                    char m[256];
+                    sprintf_s(m, "XAML UnhandledException hr=0x%08X", static_cast<unsigned>(e ? e->Exception.Value : 0));
+                    horizon_uwp_trace_shell_event(m);
+                });
+            }
+        } catch (...) {}
+        // Mirror shared PublisherCache game\logs\latest.log into LocalState\last-game.log for diagnostics.
+        try {
+            auto shared_root = ApplicationData::Current->GetPublisherCacheFolder(L"MCHorizon");
+            auto local_root = ApplicationData::Current->LocalFolder;
+            if (shared_root && shared_root->Path && local_root && local_root->Path) {
+                std::wstring src = std::wstring(shared_root->Path->Data(), shared_root->Path->Length()) + L"\\game\\logs\\latest.log";
+                std::wstring dst = std::wstring(local_root->Path->Data(), local_root->Path->Length()) + L"\\last-game.log";
+                COPYFILE2_EXTENDED_PARAMETERS cp{};
+                cp.dwSize = sizeof(cp);
+                HRESULT hr = CopyFile2(src.c_str(), dst.c_str(), &cp);
+                char msg[160];
+                sprintf_s(msg, "mirror last-game.log hr=0x%08X", static_cast<unsigned>(hr));
+                horizon_uwp_trace_shell_event(msg);
+            }
+        } catch (Platform::Exception^ ex) {
+            char msg[160];
+            sprintf_s(msg, "mirror last-game.log exception hr=0x%08X", static_cast<unsigned>(ex->HResult));
+            horizon_uwp_trace_shell_event(msg);
+        } catch (...) {
+            horizon_uwp_trace_shell_event("mirror last-game.log unknown exception");
+        }
         auto window = Window::Current;
         if (args && args->Arguments && args->Arguments->Length() <= 1024) {
             const std::wstring argument(args->Arguments->Data(), args->Arguments->Length());
@@ -5558,8 +5611,10 @@ protected:
         }
 #endif
 #ifdef HORIZON_UWP_DYNAMIC_BRIDGE
-        if (!horizon_uwp::bridge::has_local_bridge()) {
-            horizon_uwp_trace_shell_event("ShellOnly launcher mode: skipping bridge renderer probes (engines run in Optional Engine Packages)");
+        if (!horizon_uwp::bridge::has_local_bridge() || pending_protocol_action == L"play") {
+            horizon_uwp_trace_shell_event(!horizon_uwp::bridge::has_local_bridge()
+                ? "ShellOnly launcher mode: skipping bridge renderer probes (engines run in Optional Engine Packages)"
+                : "Protocol Play mode: skipping redundant startup renderer probe");
             renderer_availability[0] = true;
             renderer_availability[3] = true;
 #ifdef HORIZON_UWP_DX12
@@ -5677,6 +5732,24 @@ protected:
 #endif
             auto game = Platform::String::Concat(local, L"\\game");
             CreateDirectoryW(game->Data(), nullptr);
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+            // Auto-pack portable horizon-data.bin once if assets were prepared without it
+            try {
+                const std::wstring ver_id = horizon_uwp::bridge::selected_engine_id();
+                if (!ver_id.empty()) {
+                    const std::wstring res_dir = std::wstring(local->Data(), local->Length()) + L"\\resources\\" + ver_id;
+                    const std::wstring reg_p = res_dir + L"\\registries.json";
+                    const std::wstring bin_p = res_dir + L"\\horizon-data.bin";
+                    WIN32_FILE_ATTRIBUTE_DATA st_reg{}, st_bin{};
+                    if (GetFileAttributesExW(reg_p.c_str(), GetFileExInfoStandard, &st_reg) &&
+                        !GetFileAttributesExW(bin_p.c_str(), GetFileExInfoStandard, &st_bin)) {
+                        horizon_uwp_trace_shell_event("packing portable horizon-data.bin before game launch");
+                        const bool packed = horizon_uwp::minizip::build_portable_horizon_data_bin(res_dir);
+                        horizon_uwp_trace_shell_event(packed ? "packed portable horizon-data.bin OK" : "packed portable horizon-data.bin FAILED");
+                    }
+                }
+            } catch (...) {}
+#endif
             const int result = horizon_uwp_prepare(reinterpret_cast<const uint16_t*>(game->Data()), game->Length());
             char event[96];
             sprintf_s(event, "initial game-session preparation returned %d", result);

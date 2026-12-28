@@ -893,6 +893,16 @@ inline void prepare_assets_one_click_async(
                     return;
                 }
 
+                // Pack portable horizon-data.bin so the engine reads 1 archive instead of ~22,000 loose files
+                on_progress(L"[3/3] Packing Minecraft " + minecraft_version + L" fast data archive...", 0, 0, true);
+                horizon_uwp::minizip::build_portable_horizon_data_bin(
+                    ver_dir,
+                    [minecraft_version, on_progress](uint64_t done, uint64_t total) {
+                        on_progress(L"[3/3] Packing Minecraft " + minecraft_version + L" archive (" +
+                                    std::to_wstring(done) + L"/" + std::to_wstring(total) + L")...",
+                                    done, total, true);
+                    });
+
                 // Final atomic readiness gate: extract registries.json last so partial installs never look ready!
                 if (!horizon_uwp::minizip::extract_zip_filtered(
                         oracle_zip, ver_dir,
