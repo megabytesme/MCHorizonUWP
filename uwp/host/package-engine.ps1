@@ -9,13 +9,18 @@ param(
     [int]$ProtocolVersion = 779,
     [int]$DataVersion = 5141,
     [string]$HorizonCommit = '02ad9d395e',
+    [string]$EngineVersion = '1.0.0',
+    [string]$ReleaseTag = '',
+    [string]$OraclesUrl = '',
+    [string]$OraclesSha256 = '',
+    [string[]]$Changelog = @(),
     [string]$WasmStandardLibrary,
     [switch]$SupportsWasmMods,
     [switch]$SupportsShaderPacks,
     [string[]]$BakedNativeMods = @(),
     [string]$MainPackageName = 'MCHorizonUWP',
     [string]$Publisher = 'CN=MegaBytesMe',
-    [string]$PackageVersion = '1.0.0.0',
+    [string]$PackageVersion = '',
     [string]$OutputDirectory,
     [switch]$Sign,
     [string]$CertThumbprint = '7CB2F569E085857BD3F080626BDA37EE7D23F245'
@@ -32,6 +37,14 @@ if (-not $DisplayName) {
 }
 $cleanId = $EngineId -replace '[^A-Za-z0-9]', '-'
 $pkgIdentity = "MCHorizonUWP.Engine.$cleanId"
+if (-not $ReleaseTag) {
+    $ReleaseTag = "engine-$MinecraftVersion-v$EngineVersion"
+}
+if (-not $PackageVersion) {
+    $vParts = @($EngineVersion -split '\.')
+    while ($vParts.Count -lt 4) { $vParts += '0' }
+    $PackageVersion = ($vParts[0..3]) -join '.'
+}
 
 $hostDir = $PSScriptRoot
 if (-not $OutputDirectory) {
@@ -81,6 +94,8 @@ $manifestObj = [ordered]@{
     launcher_abi_min  = 1
     launcher_abi_max  = 1
     id                = $EngineId
+    engine_version    = $EngineVersion
+    release_tag       = $ReleaseTag
     display_name      = $DisplayName
     channel           = $Channel
     minecraft_version = $MinecraftVersion
@@ -91,6 +106,9 @@ $manifestObj = [ordered]@{
     archive_format    = 'hzdata-v2'
     entrypoint        = $dllFileName
     sha256            = $bridgeHash
+    oracles_url       = $OraclesUrl
+    oracles_sha256    = $OraclesSha256
+    changelog         = @($Changelog)
     capabilities      = [ordered]@{
         content_mods      = $true
         wasm_mods         = $hasWasm

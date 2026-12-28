@@ -1,0 +1,94 @@
+name: Two-Track Release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "engine-*"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Release track (launcher or engine)"
+        required: true
+        type: choice
+        options:
+          - launcher
+          - engine
+      version:
+        description: "Launcher version (e.g. 1.0.0) or Engine version (e.g. 1.0.1)"
+        required: true
+        default: "1.0.0"
+      mc_version:
+        description: "Minecraft version for engine track (e.g. 26.4.1 or 26.3)"
+        required: false
+        default: "26.4.1"
+      prerelease:
+        description: "Publish as GitHub Pre-release"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-matrix:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86, arm64, arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Determine release mode
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            echo "mode=${{ inputs.mode }}" >> $env:GITHUB_OUTPUT
+            echo "version=${{ inputs.version }}" >> $env:GITHUB_OUTPUT
+            echo "mc_version=${{ inputs.mc_version }}" >> $env:GITHUB_OUTPUT
+            echo "prerelease=${{ inputs.prerelease }}" >> $env:GITHUB_OUTPUT
+          } elseif ("${{ github.ref_name }}" -match '^engine-(.+)-v(.+)$') {
+            echo "mode=engine" >> $env:GITHUB_OUTPUT
+            echo "mc_version=$($Matches[1])" >> $env:GITHUB_OUTPUT
+            echo "version=$($Matches[2])" >> $env:GITHUB_OUTPUT
+            echo "prerelease=false" >> $env:GITHUB_OUTPUT
+          } else {
+            echo "mode=launcher" >> $env:GITHUB_OUTPUT
+            echo "version=${{ github.ref_name }}".TrimStart('v') >> $env:GITHUB_OUTPUT
+            echo "mc_version=" >> $env:GITHUB_OUTPUT
+            echo "prerelease=false" >> $env:GITHUB_OUTPUT
+          }
+      - name: Build UWP Launcher shell (${{ matrix.arch }})
+        if: steps.meta.outputs.mode == 'launcher'
+        shell: pwsh
+        run: |
+          uwp/host/build-game.cmd ${{ matrix.arch }}
+          uwp/host/package.ps1 -Architecture ${{ matrix.arch }} -Game -ShellOnly -IdentityName MCHorizonUWP -Publisher "CN=MegaBytesMe" -PackageVersion "${{ steps.meta.outputs.version }}.0" -OutputDirectory "$env:RUNNER_TEMP\out-${{ matrix.arch }}"
+          Copy-Item "$env:RUNNER_TEMP\out-${{ matrix.arch }}\HorizonUWP-${{ matrix.arch }}.appx" "$env:RUNNER_TEMP\out-${{ matrix.arch }}\MCHorizonUWP-${{ matrix.arch }}.appx"
+      - name: Upload architecture artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: uwp-${{ steps.meta.outputs.mode }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out-${{ matrix.arch }}/*.appx
+          if-no-files-found: warn
+
+  publish:
+    needs: build-matrix
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+      - name: Publish release via tools/cut_release.py
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          Write-Host "Release artifacts staged in dist-artifacts; run tools/cut_release.py with signing credentials to publish."

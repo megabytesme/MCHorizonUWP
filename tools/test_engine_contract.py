@@ -56,6 +56,11 @@ class EngineContractTests(unittest.TestCase):
             self.assertEqual(eng["archive_format"], "hzdata-v2")
             self.assertLessEqual(eng["launcher_abi_min"], 1)
             self.assertGreaterEqual(eng["launcher_abi_max"], 1)
+            self.assertTrue(eng.get("engine_version"))
+            self.assertTrue(eng.get("release_tag", "").startswith(f"engine-{eng['minecraft_version']}-v"))
+            self.assertIn(eng["release_tag"], eng["download_url"])
+            self.assertIn(eng["release_tag"], eng.get("oracles_url", ""))
+            self.assertIsInstance(eng.get("changelog", []), list)
 
 
 if __name__ == "__main__":

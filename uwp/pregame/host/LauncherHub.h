@@ -30,6 +30,8 @@
 
 namespace horizon_uwp::hub {
 
+constexpr const wchar_t* kReleasesLatestUrl =
+    L"https://github.com/megabytesme/MCHorizonUWP/releases/latest/download/releases-v1.json";
 constexpr const wchar_t* kReleasesUrl =
     L"https://raw.githubusercontent.com/megabytesme/MCHorizonUWP/master/catalog/releases-v1.json";
 constexpr const wchar_t* kLauncherVersion = L"1.0.0";
@@ -38,8 +40,41 @@ constexpr const wchar_t* kMojangManifestUrl =
 constexpr const wchar_t* kHorizonModsIndexUrl =
     L"https://horizon-rust.github.io/horizon-mods/index.json";
 
+inline bool is_newer_version(const std::wstring& candidate, const std::wstring& current) {
+    auto parse = [](const std::wstring& s) {
+        std::vector<uint32_t> parts;
+        size_t i = 0;
+        while (i < s.size() && (s[i] == L'v' || s[i] == L'V' || s[i] == L' ')) ++i;
+        uint32_t val = 0;
+        bool has_digit = false;
+        for (; i < s.size(); ++i) {
+            if (s[i] >= L'0' && s[i] <= L'9') {
+                val = val * 10 + static_cast<uint32_t>(s[i] - L'0');
+                has_digit = true;
+            } else if (s[i] == L'.') {
+                parts.push_back(val);
+                val = 0;
+                has_digit = false;
+            }
+        }
+        if (has_digit || !parts.empty()) parts.push_back(val);
+        return parts;
+    };
+    auto a = parse(candidate);
+    auto b = parse(current);
+    size_t n = (std::max)(a.size(), b.size());
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t av = i < a.size() ? a[i] : 0;
+        uint32_t bv = i < b.size() ? b[i] : 0;
+        if (av != bv) return av > bv;
+    }
+    return false;
+}
+
 struct CatalogEngineEntry {
     std::wstring id;
+    std::wstring engine_version = L"1.0.0";
+    std::wstring release_tag;
     std::wstring display_name;
     std::wstring channel = L"latest";
     bool is_default = false;
@@ -53,6 +88,9 @@ struct CatalogEngineEntry {
     std::wstring download_url;
     std::wstring sha256;
     uint64_t size_bytes = 0;
+    std::wstring oracles_url;
+    std::wstring oracles_sha256;
+    std::vector<std::wstring> changelog;
     horizon_uwp::bridge::EngineCapabilities capabilities;
 
     bool abi_compatible() const {
@@ -63,9 +101,12 @@ struct CatalogEngineEntry {
 
 struct LauncherReleaseInfo {
     std::wstring version = kLauncherVersion;
+    std::wstring release_tag = L"v1.0.0";
     uint32_t abi_version = horizon_uwp::bridge::LAUNCHER_ABI;
     std::wstring download_url;
     std::wstring sha256;
+    uint64_t size_bytes = 0;
+    std::vector<std::wstring> changelog;
 };
 
 struct ReleasesCatalog {
@@ -149,6 +190,41 @@ inline bool json_bool(Windows::Data::Json::JsonObject^ obj, const wchar_t* key, 
     return (v && v->ValueType == Windows::Data::Json::JsonValueType::Boolean) ? v->GetBoolean() : def;
 }
 
+inline std::wstring read_installed_engine_version(const std::wstring& engine_id, const std::wstring& fallback = L"1.0.0") {
+    try {
+        const std::wstring path = horizon_uwp::bridge::shared_data_root() + L"\\engines\\" + engine_id + L".version";
+        HANDLE h = CreateFile2(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return fallback;
+        char buf[64] = {};
+        DWORD rd = 0;
+        BOOL ok = ReadFile(h, buf, sizeof(buf) - 1, &rd, nullptr);
+        CloseHandle(h);
+        if (!ok || rd == 0) return fallback;
+        std::wstring out;
+        for (DWORD i = 0; i < rd; ++i) {
+            if (buf[i] == '\r' || buf[i] == '\n' || buf[i] == ' ') continue;
+            if (static_cast<unsigned char>(buf[i]) < 128) out.push_back(static_cast<wchar_t>(buf[i]));
+        }
+        return out.empty() ? fallback : out;
+    } catch (...) { return fallback; }
+}
+
+inline void write_installed_engine_version(const std::wstring& engine_id, const std::wstring& ver) {
+    try {
+        const std::wstring dir = horizon_uwp::bridge::shared_data_root() + L"\\engines";
+        CreateDirectoryW(dir.c_str(), nullptr);
+        const std::wstring path = dir + L"\\" + engine_id + L".version";
+        HANDLE h = CreateFile2(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return;
+        std::string utf8;
+        for (wchar_t ch : ver) { if (ch < 128) utf8.push_back(static_cast<char>(ch)); }
+        utf8.push_back('\n');
+        DWORD wr = 0;
+        WriteFile(h, utf8.data(), static_cast<DWORD>(utf8.size()), &wr, nullptr);
+        CloseHandle(h);
+    } catch (...) {}
+}
+
 inline void probe_installed_protocol_engines_async(
     const ReleasesCatalog& catalog,
     std::function<void()> on_done) {
@@ -175,6 +251,8 @@ inline void probe_installed_protocol_engines_async(
                         if (t.get() == Windows::System::LaunchQuerySupportStatus::Available) {
                             horizon_uwp::bridge::EngineVersionInfo info{};
                             info.id = ce.id;
+                            info.engine_version = read_installed_engine_version(ce.id, ce.engine_version);
+                            info.release_tag = ce.release_tag;
                             info.display_name = ce.display_name;
                             info.channel = ce.channel;
                             info.minecraft_version = ce.minecraft_version.empty() ? ce.id : ce.minecraft_version;
@@ -183,6 +261,9 @@ inline void probe_installed_protocol_engines_async(
                             info.horizon_commit = ce.horizon_commit;
                             info.launcher_abi_min = ce.launcher_abi_min;
                             info.launcher_abi_max = ce.launcher_abi_max;
+                            info.oracles_url = ce.oracles_url;
+                            info.oracles_sha256 = ce.oracles_sha256;
+                            info.changelog = ce.changelog;
                             info.capabilities = ce.capabilities;
                             info.from_dependency = true;
                             info.abi_compatible = ce.abi_compatible();
@@ -218,9 +299,14 @@ inline ReleasesCatalog builtin_default_catalog() {
     ReleasesCatalog cat{};
     const std::wstring arch = horizon_uwp::bridge::current_architecture();
     const bool desktop_arch = (arch == L"x64" || arch == L"arm64");
+    cat.launcher.version = kLauncherVersion;
+    cat.launcher.release_tag = L"v1.0.0";
+    cat.launcher.download_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP-" + arch + L".appx";
 
     CatalogEngineEntry e2641{};
     e2641.id = L"26.4.1";
+    e2641.engine_version = L"1.0.0";
+    e2641.release_tag = L"engine-26.4.1-v1.0.0";
     e2641.display_name = L"Minecraft 26.4.1";
     e2641.channel = L"latest";
     e2641.is_default = true;
@@ -229,14 +315,18 @@ inline ReleasesCatalog builtin_default_catalog() {
     e2641.data_version = 5141;
     e2641.horizon_commit = L"02ad9d395e";
     e2641.package_name = L"MCHorizonUWP.Engine.26-4-1";
-    e2641.download_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP.Engine.26-4-1_" + arch + L".appx";
+    e2641.download_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.4.1-v1.0.0/MCHorizonUWP.Engine.26-4-1_" + arch + L".appx";
+    e2641.oracles_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.4.1-v1.0.0/horizon-oracles-26.4.1.zip";
+    e2641.oracles_sha256 = L"59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc";
     e2641.capabilities.content_mods = true;
-    e2641.capabilities.wasm_mods = desktop_arch;
+    e2641.capabilities.wasm_mods = true;
     e2641.capabilities.shader_packs = desktop_arch;
     cat.engines.push_back(std::move(e2641));
 
     CatalogEngineEntry e263{};
     e263.id = L"26.3";
+    e263.engine_version = L"1.0.0";
+    e263.release_tag = L"engine-26.3-v1.0.0";
     e263.display_name = L"Minecraft 26.3 (Mod Ecosystem)";
     e263.channel = L"legacy-mods";
     e263.is_default = false;
@@ -245,9 +335,11 @@ inline ReleasesCatalog builtin_default_catalog() {
     e263.data_version = 5023;
     e263.horizon_commit = L"c666da0ce8";
     e263.package_name = L"MCHorizonUWP.Engine.26-3";
-    e263.download_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP.Engine.26-3_" + arch + L".appx";
+    e263.download_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.3-v1.0.0/MCHorizonUWP.Engine.26-3_" + arch + L".appx";
+    e263.oracles_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.3-v1.0.0/horizon-oracles-26.3.zip";
+    e263.oracles_sha256 = L"7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b";
     e263.capabilities.content_mods = true;
-    e263.capabilities.wasm_mods = desktop_arch;
+    e263.capabilities.wasm_mods = true;
     e263.capabilities.shader_packs = desktop_arch;
     cat.engines.push_back(std::move(e263));
 
@@ -263,9 +355,12 @@ inline bool parse_releases_catalog_json(Platform::String^ raw, ReleasesCatalog& 
     if (root->HasKey(L"launcher") && root->GetNamedValue(L"launcher")->ValueType == Windows::Data::Json::JsonValueType::Object) {
         auto lobj = root->GetNamedObject(L"launcher");
         out.launcher.version = json_str(lobj, L"version", kLauncherVersion);
+        out.launcher.release_tag = json_str(lobj, L"release_tag", L"v" + out.launcher.version);
         out.launcher.abi_version = static_cast<uint32_t>(json_i32(lobj, L"abi_version", 1));
         out.launcher.download_url = json_str(lobj, L"download_url");
         out.launcher.sha256 = json_str(lobj, L"sha256");
+        out.launcher.size_bytes = json_u64(lobj, L"size_bytes", 0);
+        out.launcher.changelog = json_str_array(lobj, L"changelog", 8);
         if (lobj->HasKey(L"packages") && lobj->GetNamedValue(L"packages")->ValueType == Windows::Data::Json::JsonValueType::Object) {
             auto pkgs = lobj->GetNamedObject(L"packages");
             auto arch_key = ref new Platform::String(arch.c_str());
@@ -275,6 +370,8 @@ inline bool parse_releases_catalog_json(Platform::String^ raw, ReleasesCatalog& 
                 if (!url.empty()) out.launcher.download_url = url;
                 auto sha = json_str(p, L"sha256");
                 if (!sha.empty()) out.launcher.sha256 = sha;
+                auto sz = json_u64(p, L"size_bytes", 0);
+                if (sz > 0) out.launcher.size_bytes = sz;
             }
         }
     }
@@ -288,10 +385,12 @@ inline bool parse_releases_catalog_json(Platform::String^ raw, ReleasesCatalog& 
             CatalogEngineEntry e{};
             e.id = json_str(eobj, L"id");
             if (e.id.empty()) continue;
+            e.engine_version = json_str(eobj, L"engine_version", L"1.0.0");
             e.display_name = json_str(eobj, L"display_name", L"Minecraft " + e.id);
             e.channel = json_str(eobj, L"channel", L"latest");
             e.is_default = json_bool(eobj, L"default", false);
             e.minecraft_version = json_str(eobj, L"minecraft_version", e.id);
+            e.release_tag = json_str(eobj, L"release_tag", L"engine-" + e.minecraft_version + L"-v" + e.engine_version);
             e.protocol_version = json_i32(eobj, L"protocol_version", 0);
             e.data_version = json_i32(eobj, L"data_version", 0);
             e.horizon_commit = json_str(eobj, L"horizon_commit");
@@ -301,6 +400,9 @@ inline bool parse_releases_catalog_json(Platform::String^ raw, ReleasesCatalog& 
             e.download_url = json_str(eobj, L"download_url");
             e.sha256 = json_str(eobj, L"sha256");
             e.size_bytes = json_u64(eobj, L"size_bytes", 0);
+            e.oracles_url = json_str(eobj, L"oracles_url");
+            e.oracles_sha256 = json_str(eobj, L"oracles_sha256");
+            e.changelog = json_str_array(eobj, L"changelog", 8);
             if (eobj->HasKey(L"packages") && eobj->GetNamedValue(L"packages")->ValueType == Windows::Data::Json::JsonValueType::Object) {
                 auto pkgs = eobj->GetNamedObject(L"packages");
                 auto arch_key = ref new Platform::String(arch.c_str());
@@ -312,6 +414,8 @@ inline bool parse_releases_catalog_json(Platform::String^ raw, ReleasesCatalog& 
                     if (!sha.empty()) e.sha256 = sha;
                     auto sz = json_u64(p, L"size_bytes", 0);
                     if (sz > 0) e.size_bytes = sz;
+                    auto pn = json_str(p, L"package_name");
+                    if (!pn.empty()) e.package_name = pn;
                 }
             }
             if (eobj->HasKey(L"capabilities") && eobj->GetNamedValue(L"capabilities")->ValueType == Windows::Data::Json::JsonValueType::Object) {
@@ -373,18 +477,99 @@ inline std::wstring to_lower_hex(Windows::Storage::Streams::IBuffer^ buf) {
     return out;
 }
 
+inline std::wstring read_custom_catalog_url() {
+    try {
+        std::wstring candidates[2] = {
+            horizon_uwp::bridge::shared_data_root() + L"\\custom-catalog-url.txt",
+            std::wstring(Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data()) + L"\\custom-catalog-url.txt"
+        };
+        for (const auto& path : candidates) {
+            if (!file_exists_w(path)) continue;
+            HANDLE h = CreateFile2(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, nullptr);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            char buf[1024] = {};
+            DWORD rd = 0;
+            BOOL ok = ReadFile(h, buf, sizeof(buf) - 1, &rd, nullptr);
+            CloseHandle(h);
+            if (!ok || rd == 0) continue;
+            std::string raw(buf, buf + rd);
+            while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n' || raw.back() == ' ' || raw.back() == '\t')) raw.pop_back();
+            size_t start = 0;
+            while (start < raw.size() && (raw[start] == ' ' || raw[start] == '\t')) ++start;
+            raw = raw.substr(start);
+            if (raw.rfind("https://", 0) == 0 || raw.rfind("http://", 0) == 0) {
+                std::wstring out;
+                for (char c : raw) out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
+                return out;
+            }
+        }
+    } catch (...) {}
+    return {};
+}
+
+inline Platform::String^ fetch_catalog_text_with_timeout(const std::wstring& url_str, DWORD timeout_ms = 5000) {
+    try {
+        auto http = ref new Windows::Web::Http::HttpClient();
+        http->DefaultRequestHeaders->UserAgent->TryParseAdd(L"MCHorizonUWP/1.0.0");
+        auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(url_str.c_str()));
+        auto op = http->GetAsync(uri);
+        auto done_ev = CreateEventExW(nullptr, nullptr, CREATE_EVENT_MANUAL_RESET, EVENT_ALL_ACCESS);
+        if (!done_ev) return nullptr;
+        Windows::Web::Http::HttpResponseMessage^ resp = nullptr;
+        Concurrency::create_task(op).then([&resp, done_ev](Concurrency::task<Windows::Web::Http::HttpResponseMessage^> t) {
+            try { resp = t.get(); } catch (...) {}
+            SetEvent(done_ev);
+        }, Concurrency::task_continuation_context::use_arbitrary());
+        if (WaitForSingleObjectEx(done_ev, timeout_ms, FALSE) != WAIT_OBJECT_0) {
+            try { op->Cancel(); } catch (...) {}
+            CloseHandle(done_ev);
+            return nullptr;
+        }
+        CloseHandle(done_ev);
+        if (!resp || !resp->IsSuccessStatusCode || !resp->Content) return nullptr;
+        auto read_op = resp->Content->ReadAsStringAsync();
+        auto read_ev = CreateEventExW(nullptr, nullptr, CREATE_EVENT_MANUAL_RESET, EVENT_ALL_ACCESS);
+        if (!read_ev) return nullptr;
+        Platform::String^ body = nullptr;
+        Concurrency::create_task(read_op).then([&body, read_ev](Concurrency::task<Platform::String^> t) {
+            try { body = t.get(); } catch (...) {}
+            SetEvent(read_ev);
+        }, Concurrency::task_continuation_context::use_arbitrary());
+        if (WaitForSingleObjectEx(read_ev, timeout_ms, FALSE) != WAIT_OBJECT_0) {
+            try { read_op->Cancel(); } catch (...) {}
+            CloseHandle(read_ev);
+            return nullptr;
+        }
+        CloseHandle(read_ev);
+        return body;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 inline void fetch_releases_catalog_async(std::function<void(ReleasesCatalog)> on_done) {
-    auto http = ref new Windows::Web::Http::HttpClient();
-    auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(kReleasesUrl));
-    Concurrency::create_task(http->GetStringAsync(uri)).then([on_done](Concurrency::task<Platform::String^> t) {
+    Concurrency::create_task([on_done]() {
         ReleasesCatalog cat = builtin_default_catalog();
-        try {
-            auto body = t.get();
+        std::vector<std::wstring> urls;
+        const std::wstring custom = read_custom_catalog_url();
+        if (!custom.empty()) urls.push_back(custom);
+        urls.push_back(kReleasesLatestUrl);
+        urls.push_back(kReleasesUrl);
+
+        bool fetched = false;
+        for (const auto& u : urls) {
+            auto body = fetch_catalog_text_with_timeout(u, 5000);
+            if (!body || body->Length() < 2) continue;
+            // Reject HTML 404 / captive portal pages immediately
+            const wchar_t* raw = body->Data();
+            size_t idx = 0;
+            while (raw[idx] == L' ' || raw[idx] == L'\t' || raw[idx] == L'\r' || raw[idx] == L'\n') ++idx;
+            if (raw[idx] != L'{') continue;
             ReleasesCatalog parsed{};
             if (parse_releases_catalog_json(body, parsed)) {
                 parsed.from_network = true;
                 cat = std::move(parsed);
-                // Cache locally for offline fallback
+                fetched = true;
                 try {
                     auto folder = Windows::Storage::ApplicationData::Current->LocalFolder;
                     Concurrency::create_task(folder->CreateFileAsync(
@@ -393,8 +578,10 @@ inline void fetch_releases_catalog_async(std::function<void(ReleasesCatalog)> on
                             return Windows::Storage::FileIO::WriteTextAsync(f, body);
                         });
                 } catch (...) {}
+                break;
             }
-        } catch (...) {
+        }
+        if (!fetched) {
             // Graceful offline fallback to cached releases-v1.json or built-in defaults
             try {
                 const std::wstring cache_path =
@@ -489,6 +676,7 @@ inline void download_and_install_engine_async(
         return;
     }
     const std::wstring entry_id = entry.id;
+    const std::wstring entry_ver = entry.engine_version.empty() ? L"1.0.0" : entry.engine_version;
     std::wstring clean_id = entry.id;
     for (wchar_t& ch : clean_id) { if (ch == L'.') ch = L'-'; }
     const std::wstring filename = L"MCHorizonUWP.Engine." + clean_id + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
@@ -503,7 +691,7 @@ inline void download_and_install_engine_async(
     auto check_uri = ref new Windows::Foundation::Uri(L"ms-appinstaller:?source=https://github.com/megabytesme/MCHorizonUWP");
     Concurrency::create_task(Windows::System::Launcher::QueryUriSupportAsync(
         check_uri, Windows::System::LaunchQuerySupportType::Uri))
-        .then([entry_id, filename, expected_sha, display_name, download_url, known_size, on_progress, on_need_device_portal, on_installed](Concurrency::task<Windows::System::LaunchQuerySupportStatus> qt) {
+        .then([entry_id, entry_ver, filename, expected_sha, display_name, download_url, known_size, on_progress, on_need_device_portal, on_installed](Concurrency::task<Windows::System::LaunchQuerySupportStatus> qt) {
             bool has_installer = false;
             try { has_installer = (qt.get() == Windows::System::LaunchQuerySupportStatus::Available); } catch (...) { has_installer = false; }
             if (!has_installer) {
@@ -516,7 +704,7 @@ inline void download_and_install_engine_async(
             auto url = ref new Windows::Foundation::Uri(ref new Platform::String(download_url.c_str()));
             auto http = ref new Windows::Web::Http::HttpClient();
             Concurrency::create_task(http->GetAsync(url, Windows::Web::Http::HttpCompletionOption::ResponseHeadersRead)).then(
-                [http, entry_id, filename, expected_sha, display_name, known_size, on_progress, on_need_device_portal, on_installed](Concurrency::task<Windows::Web::Http::HttpResponseMessage^> rt) {
+                [http, entry_id, entry_ver, filename, expected_sha, display_name, known_size, on_progress, on_need_device_portal, on_installed](Concurrency::task<Windows::Web::Http::HttpResponseMessage^> rt) {
                     try {
                         auto resp = rt.get();
                         resp->EnsureSuccessStatusCode();
@@ -579,9 +767,9 @@ inline void download_and_install_engine_async(
                         // UWP Launcher::LaunchFileAsync MUST be invoked on the UI CoreDispatcher thread!
                         auto dispatcher = Windows::ApplicationModel::Core::CoreApplication::MainView->CoreWindow->Dispatcher;
                         dispatcher->RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,
-                            ref new Windows::UI::Core::DispatchedHandler([entry_id, file, filename, on_progress, on_need_device_portal, on_installed]() {
+                            ref new Windows::UI::Core::DispatchedHandler([entry_id, entry_ver, file, filename, on_progress, on_need_device_portal, on_installed]() {
                                 Concurrency::create_task(Windows::System::Launcher::LaunchFileAsync(file)).then(
-                                    [entry_id, filename, on_progress, on_need_device_portal, on_installed](Concurrency::task<bool> lt) {
+                                    [entry_id, entry_ver, filename, on_progress, on_need_device_portal, on_installed](Concurrency::task<bool> lt) {
                                         bool launched = false;
                                         try { launched = lt.get(); } catch (...) { launched = false; }
                                         if (!launched) {
@@ -589,6 +777,7 @@ inline void download_and_install_engine_async(
                                             if (on_need_device_portal) on_need_device_portal();
                                             return;
                                         }
+                                        write_installed_engine_version(entry_id, entry_ver);
                                         // Hot-detect newly installed engine protocol handler without requiring a manual refresh!
                                         if (on_installed) {
                                             const std::wstring uri_str = horizon_uwp::bridge::protocol_uri_for_engine(entry_id, L"play");
@@ -842,17 +1031,140 @@ inline void ensure_panorama_pack_upgraded(const std::wstring& ver_dir) {
     } catch (...) {}
 }
 
+inline void download_and_install_launcher_update_async(
+    const LauncherReleaseInfo& info,
+    std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress) {
+    if (info.download_url.empty()) {
+        on_progress(L"No launcher update URL configured.", 0, 0, false);
+        return;
+    }
+    const std::wstring arch = horizon_uwp::bridge::current_architecture();
+    const std::wstring filename = L"MCHorizonUWP-" + arch + L".appx";
+    const std::wstring expected_sha = info.sha256;
+    const std::wstring download_url = info.download_url;
+    const std::wstring ver = info.version;
+    const uint64_t known_size = info.size_bytes;
+
+    on_progress(L"Downloading MCHorizonUWP v" + ver + L"...", 0, known_size, true);
+    auto http = ref new Windows::Web::Http::HttpClient();
+    auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(download_url.c_str()));
+    Concurrency::create_task(http->GetAsync(uri, Windows::Web::Http::HttpCompletionOption::ResponseHeadersRead)).then(
+        [http, filename, expected_sha, ver, known_size, on_progress](Concurrency::task<Windows::Web::Http::HttpResponseMessage^> rt) {
+            try {
+                auto resp = rt.get();
+                resp->EnsureSuccessStatusCode();
+                uint64_t total_len = known_size;
+                if (resp->Content && resp->Content->Headers && resp->Content->Headers->ContentLength) {
+                    total_len = resp->Content->Headers->ContentLength->Value;
+                }
+                auto stream = Concurrency::create_task(resp->Content->ReadAsInputStreamAsync()).get();
+                auto temp_folder = Windows::Storage::ApplicationData::Current->TemporaryFolder;
+                const std::wstring dest_path = std::wstring(temp_folder->Path->Data()) + L"\\" + filename;
+                HANDLE hfile = CreateFile2(dest_path.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+                if (hfile == INVALID_HANDLE_VALUE) {
+                    on_progress(L"Could not create temporary file for " + filename, 0, 0, false);
+                    return;
+                }
+                auto hasher = Windows::Security::Cryptography::Core::HashAlgorithmProvider::OpenAlgorithm(
+                    Windows::Security::Cryptography::Core::HashAlgorithmNames::Sha256)->CreateHash();
+                auto chunk_buf = ref new Windows::Storage::Streams::Buffer(65536);
+                uint64_t received = 0;
+                while (true) {
+                    auto read_buf = Concurrency::create_task(stream->ReadAsync(
+                        chunk_buf, 65536, Windows::Storage::Streams::InputStreamOptions::Partial)).get();
+                    if (read_buf->Length == 0) break;
+                    hasher->Append(read_buf);
+                    Microsoft::WRL::ComPtr<Windows::Storage::Streams::IBufferByteAccess> access;
+                    if (SUCCEEDED(reinterpret_cast<IInspectable*>(read_buf)->QueryInterface(IID_PPV_ARGS(&access)))) {
+                        byte* ptr = nullptr;
+                        if (SUCCEEDED(access->Buffer(&ptr)) && ptr) {
+                            DWORD written = 0;
+                            WriteFile(hfile, ptr, read_buf->Length, &written, nullptr);
+                            received += written;
+                        }
+                    }
+                    on_progress(L"Downloading MCHorizonUWP v" + ver + L"...", received, total_len, true);
+                }
+                CloseHandle(hfile);
+                auto actual_sha = to_lower_hex(hasher->GetValueAndReset());
+                if (!expected_sha.empty() && actual_sha != expected_sha) {
+                    DeleteFileW(dest_path.c_str());
+                    on_progress(L"SHA-256 verification failed for " + filename + L".", 0, 0, false);
+                    return;
+                }
+                on_progress(L"Opening App Installer for MCHorizonUWP v" + ver + L"...", total_len, total_len, false);
+                auto file = Concurrency::create_task(temp_folder->GetFileAsync(ref new Platform::String(filename.c_str()))).get();
+                auto dispatcher = Windows::ApplicationModel::Core::CoreApplication::MainView->CoreWindow->Dispatcher;
+                dispatcher->RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,
+                    ref new Windows::UI::Core::DispatchedHandler([file, filename, on_progress]() {
+                        Concurrency::create_task(Windows::System::Launcher::LaunchFileAsync(file)).then(
+                            [filename, on_progress](Concurrency::task<bool> lt) {
+                                bool launched = false;
+                                try { launched = lt.get(); } catch (...) { launched = false; }
+                                if (!launched) {
+                                    on_progress(L"Install " + filename + L" via Device Portal.", 0, 0, false);
+                                }
+                            }, Concurrency::task_continuation_context::use_arbitrary());
+                    }));
+            } catch (Platform::Exception^ ex) {
+                on_progress(L"Launcher update failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
+            } catch (...) {
+                on_progress(L"Launcher update failed unexpectedly.", 0, 0, false);
+            }
+        }, Concurrency::task_continuation_context::use_arbitrary());
+}
+
+inline void show_launcher_update_dialog(
+    const LauncherReleaseInfo& info,
+    std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress) {
+    const bool is_xbox = horizon_uwp::bridge::is_xbox_device();
+    auto dialog = ref new Windows::UI::Xaml::Controls::ContentDialog();
+    dialog->Title = ref new Platform::String((L"Launcher Update Available (v" + info.version + L")").c_str());
+    std::wstring body = L"MCHorizonUWP v" + info.version + L" is available (current: v" + kLauncherVersion + L").\n";
+    if (!info.changelog.empty()) {
+        body += L"\nWhat's new:\n";
+        for (const auto& line : info.changelog) {
+            body += L"- " + line + L"\n";
+        }
+    }
+    if (is_xbox) {
+        body += L"\nOn Xbox, install MCHorizonUWP-x64.appx via Xbox Device Portal (https://<xbox-ip>:11443 -> My games & apps -> Add).";
+    }
+    auto tb = ref new Windows::UI::Xaml::Controls::TextBlock();
+    tb->Text = ref new Platform::String(body.c_str());
+    tb->TextWrapping = Windows::UI::Xaml::TextWrapping::Wrap;
+    dialog->Content = tb;
+    if (!is_xbox) {
+        dialog->PrimaryButtonText = L"Update Now";
+        dialog->DefaultButton = Windows::UI::Xaml::Controls::ContentDialogButton::Primary;
+    }
+    dialog->CloseButtonText = L"Later";
+    Concurrency::create_task(dialog->ShowAsync()).then(
+        [info, is_xbox, on_progress](Concurrency::task<Windows::UI::Xaml::Controls::ContentDialogResult> t) {
+            try {
+                if (!is_xbox && t.get() == Windows::UI::Xaml::Controls::ContentDialogResult::Primary) {
+                    download_and_install_launcher_update_async(info, on_progress);
+                }
+            } catch (...) {}
+        });
+}
+
 inline void prepare_assets_one_click_async(
     const std::wstring& minecraft_version,
     std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress,
-    std::function<void(bool)> on_done) {
+    std::function<void(bool)> on_done,
+    const std::wstring& catalog_oracles_url = L"",
+    const std::wstring& catalog_oracles_sha256 = L"") {
     on_progress(L"[1/3] Downloading Minecraft " + minecraft_version + L" parity data...", 0, 0, true);
     auto http = ref new Windows::Web::Http::HttpClient();
     http->DefaultRequestHeaders->UserAgent->TryParseAdd(L"MCHorizonUWP/1.0.0");
 
-    const std::wstring oracle_url =
-        L"https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/horizon-oracles-" + minecraft_version + L".zip";
-    const std::wstring expected_oracle_sha = oracle_zip_sha256_for(minecraft_version);
+    const std::wstring oracle_url = !catalog_oracles_url.empty()
+        ? catalog_oracles_url
+        : (L"https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-" + minecraft_version + L"-v1.0.0/horizon-oracles-" + minecraft_version + L".zip");
+    const std::wstring expected_oracle_sha = !catalog_oracles_sha256.empty()
+        ? catalog_oracles_sha256
+        : oracle_zip_sha256_for(minecraft_version);
     auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(oracle_url.c_str()));
 
     Concurrency::create_task(http->GetAsync(uri, Windows::Web::Http::HttpCompletionOption::ResponseHeadersRead)).then(

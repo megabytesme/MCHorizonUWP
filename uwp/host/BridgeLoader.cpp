@@ -236,6 +236,8 @@ bool parse_engine_manifest_file(const std::wstring& manifest_path, EngineVersion
     info.launcher_abi_max = static_cast<uint32_t>(json_get_i32(obj, L"launcher_abi_max", LAUNCHER_ABI));
     const std::wstring id = json_get_string(obj, L"id");
     if (!id.empty()) info.id = id;
+    info.engine_version = json_get_string(obj, L"engine_version", L"1.0.0");
+    info.release_tag = json_get_string(obj, L"release_tag");
     const std::wstring display = json_get_string(obj, L"display_name");
     if (!display.empty()) info.display_name = display;
     info.channel = json_get_string(obj, L"channel", info.id == L"26.3" ? L"legacy-mods" : L"latest");
@@ -248,6 +250,21 @@ bool parse_engine_manifest_file(const std::wstring& manifest_path, EngineVersion
     const std::wstring entry = json_get_string(obj, L"entrypoint");
     if (!entry.empty()) info.entrypoint = entry;
     info.sha256 = json_get_string(obj, L"sha256");
+    info.oracles_url = json_get_string(obj, L"oracles_url");
+    info.oracles_sha256 = json_get_string(obj, L"oracles_sha256");
+    info.changelog.clear();
+    if (obj->HasKey(L"changelog")) {
+        auto cl_val = obj->GetNamedValue(L"changelog");
+        if (cl_val->ValueType == JsonValueType::Array) {
+            auto arr = cl_val->GetArray();
+            for (unsigned i = 0; i < arr->Size && info.changelog.size() < 8; ++i) {
+                auto item = arr->GetAt(i);
+                if (item->ValueType == JsonValueType::String) {
+                    info.changelog.push_back(item->GetString()->Data());
+                }
+            }
+        }
+    }
 
     if (obj->HasKey(L"capabilities")) {
         auto cap_val = obj->GetNamedValue(L"capabilities");

@@ -67,6 +67,27 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$"
         },
+        "engine_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "release_tag": {
+          "type": "string",
+          "minLength": 1
+        },
+        "oracles_url": {
+          "type": "string"
+        },
+        "oracles_sha256": {
+          "type": "string",
+          "pattern": "^(|[0-9a-f]{64})$"
+        },
+        "changelog": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "display_name": {
           "type": "string",
           "minLength": 1
@@ -152,6 +173,10 @@
               "type": "string",
               "minLength": 1
             },
+            "release_tag": {
+              "type": "string",
+              "minLength": 1
+            },
             "abi_version": {
               "type": "integer",
               "minimum": 1
@@ -163,6 +188,16 @@
             "sha256": {
               "type": "string",
               "pattern": "^(|[0-9a-f]{64})$"
+            },
+            "size_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "changelog": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "packages": {
               "type": "object",
@@ -213,6 +248,27 @@
               "id": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$"
+              },
+              "engine_version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "release_tag": {
+                "type": "string",
+                "minLength": 1
+              },
+              "oracles_url": {
+                "type": "string"
+              },
+              "oracles_sha256": {
+                "type": "string",
+                "pattern": "^(|[0-9a-f]{64})$"
+              },
+              "changelog": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               },
               "display_name": {
                 "type": "string",

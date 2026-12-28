@@ -18,7 +18,9 @@ struct EngineCapabilities {
 };
 
 struct EngineVersionInfo {
-    std::wstring id;                // e.g. L"26.4.1", L"26.3"
+    std::wstring id;                // e.g. L"26.4.1", L"26.3", L"26.3-custom"
+    std::wstring engine_version = L"1.0.0"; // e.g. L"1.0.0"
+    std::wstring release_tag;       // e.g. L"engine-26.4.1-v1.0.0"
     std::wstring display_name;      // e.g. L"Minecraft 26.4.1"
     std::wstring channel;           // L"latest" | L"legacy-mods" | L"experimental" | L"custom"
     std::wstring minecraft_version; // e.g. L"26.4.1"
@@ -32,6 +34,9 @@ struct EngineVersionInfo {
     std::wstring archive_format = L"hzdata-v2";
     std::wstring entrypoint;        // e.g. L"horizon_uwp_game_bridge.dll"
     std::wstring sha256;
+    std::wstring oracles_url;
+    std::wstring oracles_sha256;
+    std::vector<std::wstring> changelog;
     std::wstring dll_path;          // package-relative path OR full dependency DLL path
     std::wstring package_root;      // full path to engine directory or Optional Package root
     std::wstring resources_dir;     // optional sibling resources directory

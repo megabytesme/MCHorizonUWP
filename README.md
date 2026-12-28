@@ -6,9 +6,30 @@
 
 ---
 
+## Downloads (Two-Track Releases)
+
+MCHorizonUWP decouples **Launcher releases (Track A)** from **Per-Engine releases (Track B)** ([docs/releasing.md](docs/releasing.md)):
+
+### Track A — Evergreen Launcher Downloads (`Latest`)
+- **Windows x64 / Xbox Dev Mode:** [MCHorizonUWP-x64.appx](https://github.com/MegaBytesMe/MCHorizonUWP/releases/latest/download/MCHorizonUWP-x64.appx)
+- **Windows ARM64 (Surface Pro X / Snapdragon):** [MCHorizonUWP-arm64.appx](https://github.com/MegaBytesMe/MCHorizonUWP/releases/latest/download/MCHorizonUWP-arm64.appx)
+- **Windows x86 (32-bit):** [MCHorizonUWP-x86.appx](https://github.com/MegaBytesMe/MCHorizonUWP/releases/latest/download/MCHorizonUWP-x86.appx)
+- **Windows 10 Mobile ARM32 (Lumia 950 / 950 XL):** [MCHorizonUWP-arm.appx](https://github.com/MegaBytesMe/MCHorizonUWP/releases/latest/download/MCHorizonUWP-arm.appx)
+- **Signing Certificate (Sideloading):** [windows-app-signing.cer](https://github.com/MegaBytesMe/MCHorizonUWP/releases/latest/download/windows-app-signing.cer)
+
+### Track B — Individual Engine Releases
+Desktop and Mobile download engines automatically in-app. **Xbox Dev Mode** users can install the `_x64.appx` engine package directly via Xbox Device Portal (`https://<xbox-ip>:11443`):
+
+| Engine | Channel | Release | Xbox Dev Mode (`x64`) |
+| --- | --- | --- | --- |
+| **Minecraft 26.4.1** | `latest` | [`engine-26.4.1-v1.0.0`](https://github.com/MegaBytesMe/MCHorizonUWP/releases/tag/engine-26.4.1-v1.0.0) | [`MCHorizonUWP.Engine.26-4-1_x64.appx`](https://github.com/MegaBytesMe/MCHorizonUWP/releases/download/engine-26.4.1-v1.0.0/MCHorizonUWP.Engine.26-4-1_x64.appx) |
+| **Minecraft 26.3 (Mod Ecosystem)** | `legacy-mods` | [`engine-26.3-v1.0.0`](https://github.com/MegaBytesMe/MCHorizonUWP/releases/tag/engine-26.3-v1.0.0) | [`MCHorizonUWP.Engine.26-3_x64.appx`](https://github.com/MegaBytesMe/MCHorizonUWP/releases/download/engine-26.3-v1.0.0/MCHorizonUWP.Engine.26-3_x64.appx) |
+
+---
+
 ## Self-Sufficient Unified Launcher (Zero-Compiler Setup)
 
-MCHorizonUWP ships a single lightweight **Main Shell** (`MCHorizonUWP_<version>_<arch>.appx`, ~5 MB, zero bundled game engines) that runs identically on **Windows Desktop (`x64` / `ARM64`)**, **Windows 10 Mobile / Lumia 950 XL (`ARM32`)**, and **Xbox (`x64`)**:
+MCHorizonUWP ships a single lightweight **Main Shell** (`MCHorizonUWP-<arch>.appx`, ~1 MB, zero bundled game engines) that runs identically on **Windows Desktop (`x64` / `ARM64` / `x86`)**, **Windows 10 Mobile / Lumia 950 XL (`ARM32`)**, and **Xbox (`x64`)**:
 
 1. **Install `MCHorizonUWP`** (and trust the signing certificate `windows-app-signing.cer` if sideloading).
 2. **Pick a Minecraft version** using the **Engine Version Pill** next to `PLAY` on the Home dock (`Minecraft 26.4.1 [Latest]` by default, or `Minecraft 26.3 [Mod Ecosystem]`).
@@ -35,9 +56,10 @@ Both launchers enforce `launcher_abi_min <= LAUNCHER_ABI <= launcher_abi_max` (`
 
 | Architecture | Target Devices | Renderers | Modding |
 | --- | --- | --- | --- |
-| **`x64`** | Windows 10/11 PCs, Xbox One / Series | DirectX 12, DirectX 11, ANGLE | Content `.hmod`, WASM `.hmod`, `.hshader`, Native |
-| **`ARM64`** | Windows on ARM PCs, Surface Pro X / 9 / 11 | DirectX 12, DirectX 11, ANGLE | Content `.hmod`, WASM `.hmod`, `.hshader`, Native |
-| **`ARM32`** | Lumia 950 / 950 XL (Windows 10 Mobile) | DirectX 11 (FL 9_1+) | Content `.hmod`, Native (WASM gated for 1 GB RAM) |
+| **`x64`** | Windows 10/11 PCs, Xbox One / Series | DirectX 12, DirectX 11, ANGLE | Content `.hmod`, `pulley64` WASM `.hmod`, `.hshader`, Native |
+| **`ARM64`** | Windows on ARM PCs, Surface Pro X / 9 / 11 | DirectX 12, DirectX 11, ANGLE | Content `.hmod`, `pulley64` WASM `.hmod`, `.hshader`, Native |
+| **`x86`** | 32-bit Windows 10/11 PCs & Tablets | DirectX 11, ANGLE | Content `.hmod`, bounded `pulley32` WASM `.hmod`, Native |
+| **`ARM32`** | Lumia 950 / 950 XL (Windows 10 Mobile) | DirectX 11 (FL 9_1 / FL 11_1) | Content `.hmod`, bounded `pulley32` WASM `.hmod`, Native |
 
 ---
 

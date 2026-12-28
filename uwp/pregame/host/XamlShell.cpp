@@ -750,6 +750,7 @@ bool show_mods = false;
 #ifdef HORIZON_UWP_DYNAMIC_BRIDGE
 horizon_uwp::hub::ReleasesCatalog hub_catalog = horizon_uwp::hub::builtin_default_catalog();
 bool hub_catalog_fetched = false;
+bool hub_launcher_update_dismissed = false;
 std::vector<horizon_uwp::hub::CatalogModEntry> hub_mods;
 bool hub_mods_loaded = false;
 std::wstring hub_status_banner;
@@ -4295,12 +4296,108 @@ void refresh() {
                         if (!dispatcher) return;
                         dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
                     });
-                    if (cat.from_network && cat.launcher.version != horizon_uwp::hub::kLauncherVersion) {
+                    if (cat.from_network && horizon_uwp::hub::is_newer_version(cat.launcher.version, horizon_uwp::hub::kLauncherVersion)) {
                         hub_status_banner = L"Launcher update v" + cat.launcher.version + L" available.";
                     }
                     refresh();
                 }));
             });
+        }
+        if (hub_catalog.from_network && !hub_launcher_update_dismissed &&
+            horizon_uwp::hub::is_newer_version(hub_catalog.launcher.version, horizon_uwp::hub::kLauncherVersion)) {
+            auto upd_card = ref new StackPanel();
+            upd_card->Spacing = 6;
+            auto title = text(ref new Platform::String((L"Launcher Update Available (v" + hub_catalog.launcher.version + L")").c_str()), 16);
+            title->FontWeight = Windows::UI::Text::FontWeights::SemiBold;
+            upd_card->Children->Append(title);
+            for (const auto& line : hub_catalog.launcher.changelog) {
+                upd_card->Children->Append(text(ref new Platform::String((L"- " + line).c_str()), 13));
+            }
+            auto btn_row = ref new StackPanel();
+            btn_row->Orientation = Orientation::Horizontal;
+            btn_row->Spacing = 8;
+            auto update_now = ref new Button();
+            update_now->Content = horizon_uwp::bridge::is_xbox_device() ? L"Update Instructions" : L"Update Now";
+            auto launcher_copy = hub_catalog.launcher;
+            update_now->Click += ref new RoutedEventHandler([launcher_copy](Platform::Object^, RoutedEventArgs^) {
+                horizon_uwp::hub::show_launcher_update_dialog(launcher_copy, [](std::wstring status, uint64_t received, uint64_t total, bool active) {
+                    if (!dispatcher) return;
+                    dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status, received, total, active]() {
+                        hub_status_banner = status;
+                        hub_progress_active = active;
+                        hub_progress_received = received;
+                        hub_progress_total = total;
+                        refresh();
+                    }));
+                });
+            });
+            auto later_btn = ref new Button();
+            later_btn->Content = L"Later";
+            later_btn->Click += ref new RoutedEventHandler([](Platform::Object^, RoutedEventArgs^) {
+                hub_launcher_update_dismissed = true;
+                refresh();
+            });
+            btn_row->Children->Append(update_now);
+            btn_row->Children->Append(later_btn);
+            upd_card->Children->Append(btn_row);
+            panel->Children->Append(card(upd_card));
+        }
+        {
+            const std::wstring cur_id = horizon_uwp::bridge::selected_engine_id();
+            const auto* cur_inst = horizon_uwp::bridge::find_installed_engine(cur_id);
+            if (cur_inst && cur_inst->channel != L"custom" && !hub_progress_active) {
+                for (const auto& ce : hub_catalog.engines) {
+                    if (ce.id == cur_id && horizon_uwp::hub::is_newer_version(ce.engine_version, cur_inst->engine_version)) {
+                        auto ecard = ref new StackPanel();
+                        ecard->Spacing = 6;
+                        auto etitle = text(ref new Platform::String(
+                            (L"Engine Update Available: " + ce.display_name + L" (v" + cur_inst->engine_version + L" -> v" + ce.engine_version + L")").c_str()), 15);
+                        etitle->FontWeight = Windows::UI::Text::FontWeights::SemiBold;
+                        ecard->Children->Append(etitle);
+                        for (const auto& line : ce.changelog) {
+                            ecard->Children->Append(text(ref new Platform::String((L"- " + line).c_str()), 13));
+                        }
+                        auto ebtn = ref new Button();
+                        ebtn->Content = ref new Platform::String((L"Update Engine (v" + cur_inst->engine_version + L" -> v" + ce.engine_version + L")").c_str());
+                        auto ce_copy = ce;
+                        ebtn->Click += ref new RoutedEventHandler([cur_id, ce_copy](Platform::Object^, RoutedEventArgs^) {
+                            if (horizon_uwp::bridge::is_xbox_device()) {
+                                horizon_uwp::hub::show_xbox_supporting_package_dialog(cur_id, []() {
+                                    if (!dispatcher) return;
+                                    dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
+                                });
+                            } else {
+                                horizon_uwp::hub::download_and_install_engine_async(
+                                    ce_copy,
+                                    [](std::wstring status, uint64_t received, uint64_t total, bool active) {
+                                        if (!dispatcher) return;
+                                        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status, received, total, active]() {
+                                            hub_status_banner = status;
+                                            hub_progress_active = active;
+                                            hub_progress_received = received;
+                                            hub_progress_total = total;
+                                            refresh();
+                                        }));
+                                    },
+                                    nullptr,
+                                    [cur_id]() {
+                                        horizon_uwp::bridge::refresh_engines();
+                                        horizon_uwp::hub::probe_installed_protocol_engines_async(hub_catalog, [cur_id]() {
+                                            if (!dispatcher) return;
+                                            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([cur_id]() {
+                                                hub_status_banner = L"Minecraft " + cur_id + L" engine updated!";
+                                                refresh();
+                                            }));
+                                        });
+                                    });
+                            }
+                        });
+                        ecard->Children->Append(ebtn);
+                        panel->Children->Append(card(ecard));
+                        break;
+                    }
+                }
+            }
         }
         hub_status_text_block = nullptr;
         hub_progress_bar = nullptr;
@@ -4600,7 +4697,13 @@ void refresh() {
                 start->Icon = ref new SymbolIcon(Symbol::Download);
                 start->IsEnabled = true;
                 const std::wstring mc_ver = active_installed->minecraft_version;
-                start->Click += ref new RoutedEventHandler([mc_ver](Platform::Object^, RoutedEventArgs^) {
+                std::wstring oracles_url = active_installed->oracles_url;
+                std::wstring oracles_sha = active_installed->oracles_sha256;
+                if (active_catalog) {
+                    if (!active_catalog->oracles_url.empty()) oracles_url = active_catalog->oracles_url;
+                    if (!active_catalog->oracles_sha256.empty()) oracles_sha = active_catalog->oracles_sha256;
+                }
+                start->Click += ref new RoutedEventHandler([mc_ver, oracles_url, oracles_sha](Platform::Object^, RoutedEventArgs^) {
                     hub_download_title = L"Preparing Minecraft " + mc_ver + L" Assets";
                     horizon_uwp::hub::prepare_assets_one_click_async(
                         mc_ver,
@@ -4632,7 +4735,9 @@ void refresh() {
                         [](bool) {
                             if (!dispatcher) return;
                             dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
-                        });
+                        },
+                        oracles_url,
+                        oracles_sha);
                 });
             } else {
                 start->Label = L"PLAY";
