@@ -26,9 +26,11 @@ if defined HORIZON_UWP_PREPARED_ENV (
     set "SDK=%WindowsSDKVersion:\=%"
 )
 
-if not defined HORIZON_UWP_GAME_LIB (
-    echo Set HORIZON_UWP_GAME_LIB to the Rust game bridge static library.
-    exit /b 1
+if not defined HORIZON_UWP_DYNAMIC_BRIDGE (
+    if not defined HORIZON_UWP_GAME_LIB (
+        echo Set HORIZON_UWP_GAME_LIB to the Rust game bridge static library.
+        exit /b 1
+    )
 )
 if defined HORIZON_UWP_XAML_SHELL if not defined HORIZON_UWP_ACCOUNT (
     echo The XAML shell requires HORIZON_UWP_ACCOUNT.
@@ -41,7 +43,9 @@ if defined HORIZON_UWP_MCP (
     if not exist "%HORIZON_UWP_BEARSSL_SOURCE%\inc\bearssl.h" (echo BearSSL headers are missing. & exit /b 1)
     if not exist "%HORIZON_UWP_BEARSSL_LIB%" (echo BearSSL library is missing. & exit /b 1)
 )
-if not exist "%HORIZON_UWP_GAME_LIB%" exit /b 1
+if not defined HORIZON_UWP_DYNAMIC_BRIDGE (
+    if not exist "%HORIZON_UWP_GAME_LIB%" exit /b 1
+)
 set "VSROOT=C:\Program Files\Microsoft Visual Studio\18\Community"
 if /i "%ARCH%"=="arm" set "VSROOT=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools"
 if defined HORIZON_UWP_VSROOT set "VSROOT=%HORIZON_UWP_VSROOT%"
@@ -70,6 +74,7 @@ if defined HORIZON_UWP_ANGLE set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_ANGL
 if defined HORIZON_UWP_TOUCH_MOD set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_TOUCH_MOD"
 if defined HORIZON_UWP_DX12 set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DX12"
 if defined HORIZON_UWP_WGPU_D3D11 set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_WGPU_D3D11"
+if defined HORIZON_UWP_DYNAMIC_BRIDGE set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DYNAMIC_BRIDGE"
 if /i "%HORIZON_UWP_DEFAULT_RENDERER%"=="angle" set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DEFAULT_RENDERER_ANGLE"
 if /i "%HORIZON_UWP_DEFAULT_RENDERER%"=="dx12" set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DEFAULT_RENDERER_DX12"
 if /i "%HORIZON_UWP_DEFAULT_RENDERER%"=="wgpu-dx11" set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DEFAULT_RENDERER_WGPU_D3D11"
@@ -115,11 +120,17 @@ if defined HORIZON_UWP_ACCOUNT (
     )
     if errorlevel 1 (popd & exit /b 1)
 )
+if defined HORIZON_UWP_DYNAMIC_BRIDGE (
+    cl /nologo /MP /c /EHsc /ZW /std:c++17 /O2 /MD /DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_WIN32_WINNT=0x0A00 %FRAME_DEFINE% /AI"%WindowsSdkDir%UnionMetadata\%SDK%" /Fo"%OUTDIR%\BridgeLoader.obj" "%~dp0BridgeLoader.cpp"
+    if errorlevel 1 (popd & exit /b 1)
+)
 if defined HORIZON_UWP_DYNAMIC_HOST (
     cl /nologo /c /MD /O2 /Gy /Gw /Fo"%OUTDIR%\dead-import-sentinels.obj" "%~dp0..\rust-std\dead-import-sentinels.c"
     if errorlevel 1 (popd & exit /b 1)
 )
-if defined HORIZON_UWP_DYNAMIC_HOST (
+if defined HORIZON_UWP_DYNAMIC_BRIDGE (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0strict-prebuilt-host-link.ps1" -Architecture "%ARCH%" -DynamicBridge
+) else if defined HORIZON_UWP_DYNAMIC_HOST (
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0strict-prebuilt-host-link.ps1" -Architecture "%ARCH%" -BridgeImportLibrary "%HORIZON_UWP_GAME_LIB%"
 ) else (
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0strict-game-link.ps1"

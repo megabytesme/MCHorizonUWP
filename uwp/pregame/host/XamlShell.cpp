@@ -67,6 +67,9 @@
 #include <utility>
 #include <vector>
 #include "../../host/Narrator.h"
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+#include "../../host/BridgeLoader.h"
+#endif
 
 using namespace Windows::ApplicationModel::Activation;
 using namespace Windows::ApplicationModel::Core;
@@ -3158,6 +3161,45 @@ void refresh() {
         panel->Children->Append(card(appearance_card));
         auto launch_card = ref new StackPanel();
         launch_card->Children->Append(text(L"Launch settings", 18));
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+        {
+            const auto& engines = horizon_uwp::bridge::discover_engines();
+            if (!engines.empty()) {
+                auto versions = ref new ComboBox();
+                versions->Header = L"Minecraft Version";
+                const std::wstring current_ver = horizon_uwp::bridge::selected_engine_id();
+                int ver_selected_index = 0;
+                for (size_t i = 0; i < engines.size(); ++i) {
+                    auto item = ref new ComboBoxItem();
+                    item->Content = ref new Platform::String(engines[i].display_name.c_str());
+                    item->Tag = ref new Platform::String(engines[i].id.c_str());
+                    if (engines[i].id == current_ver) ver_selected_index = static_cast<int>(i);
+                    versions->Items->Append(item);
+                }
+                versions->SelectedIndex = ver_selected_index;
+                auto version_status = text(
+                    Platform::String::Concat(L"Active Horizon engine: ", ref new Platform::String(current_ver.c_str())),
+                    14);
+                versions->SelectionChanged += ref new SelectionChangedEventHandler(
+                    [versions, version_status](Platform::Object^, SelectionChangedEventArgs^) {
+                        auto item = dynamic_cast<ComboBoxItem^>(versions->SelectedItem);
+                        auto tag = item ? dynamic_cast<Platform::String^>(item->Tag) : nullptr;
+                        if (!tag) return;
+                        const std::wstring chosen = tag->Data();
+                        const bool immediate = horizon_uwp::bridge::select_engine_id(chosen);
+                        if (immediate) {
+                            version_status->Text = Platform::String::Concat(L"Selected Minecraft ", tag);
+                        } else {
+                            version_status->Text = Platform::String::Concat(
+                                L"Selected Minecraft ",
+                                Platform::String::Concat(tag, L". Restart Horizon to launch this version."));
+                        }
+                    });
+                launch_card->Children->Append(versions);
+                launch_card->Children->Append(version_status);
+            }
+        }
+#endif
         auto renderers = ref new ComboBox(); renderers->Header = L"Renderer";
         int selected_index = -1;
         for (unsigned id = 0; id != kRendererCount; ++id) {

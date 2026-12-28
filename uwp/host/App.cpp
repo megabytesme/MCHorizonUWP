@@ -17,6 +17,9 @@ extern "C" __declspec(dllimport) int __cdecl system(const char*);
 #include "../pregame/host/McpPreparationFlow.h"
 #include "McpResourceCapture.h"
 #include "Dx11Renderer.h"
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+#include "BridgeLoader.h"
+#endif
 #ifdef HORIZON_UWP_GAME_BRIDGE
 #include "../window-bridge/CoreWindowEvents.h"
 #include "ScreenshotStorage.h"
@@ -378,22 +381,49 @@ static Platform::String^ resolve_resources(Platform::String^ local_path,
         if (!local_path) throw std::length_error("Resource capture local path");
         CaptureBounds::text(local_path->Data(), local_path->Length(), CaptureBounds::path_units - 32);
     }
+    auto has_manifest = [](Platform::String^ candidate) -> bool {
+        auto manifest = Platform::String::Concat(candidate, ref new Platform::String(L"\\horizon-resources.json"));
+        HANDLE h = CreateFile2(manifest->Data(), GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               OPEN_EXISTING, nullptr);
+        if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); return true; }
+        return false;
+    };
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+    const std::wstring active_ver = horizon_uwp::bridge::selected_engine_id();
+    if (!active_ver.empty() && active_ver != L"default") {
+        // 1. Version-specific LocalState\resources\<ver>
+        auto ver_local = Platform::String::Concat(
+            local_path, ref new Platform::String((L"\\resources\\" + active_ver).c_str()));
+        if (has_manifest(ver_local)) return ver_local;
+
+        // 2. Version-specific bundled engines\<ver>\resources
+        if (const auto* info = horizon_uwp::bridge::active_engine_info()) {
+            if (!info->resources_dir.empty()) {
+                auto ver_bundled = ref new Platform::String(info->resources_dir.c_str());
+                if (has_manifest(ver_bundled)) return ver_bundled;
+            }
+        }
+    }
+#endif
     auto resources = Platform::String::Concat(local_path, ref new Platform::String(L"\\resources"));
-    auto manifest = Platform::String::Concat(resources, ref new Platform::String(L"\\horizon-resources.json"));
-    HANDLE local_manifest = CreateFile2(manifest->Data(), GENERIC_READ,
-                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                        OPEN_EXISTING, nullptr);
-    if (local_manifest == INVALID_HANDLE_VALUE) {
+    if (!has_manifest(resources)) {
         auto installed = Windows::ApplicationModel::Package::Current->InstalledLocation->Path;
         if (capture_bounds) CaptureBounds::text(installed->Data(), installed->Length(), CaptureBounds::path_units - 32);
         resources = Platform::String::Concat(installed, ref new Platform::String(L"\\resources"));
         Platform::String^ framework_resources = nullptr;
+        Platform::String^ version_matched_framework = nullptr;
         auto dependencies = Windows::ApplicationModel::Package::Current->Dependencies;
         auto publisher = Windows::ApplicationModel::Package::Current->Id->Publisher;
         if (capture_bounds) {
             if (dependencies->Size > CaptureBounds::dependencies) throw std::length_error("Resource capture dependencies");
             CaptureBounds::text(publisher->Data(), publisher->Length(), CaptureBounds::identity_units);
         }
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+        std::wstring ver_token = active_ver;
+        std::wstring ver_dash = active_ver;
+        for (wchar_t& ch : ver_dash) { if (ch == L'.') ch = L'-'; }
+#endif
         for (unsigned int index = 0; index < dependencies->Size; ++index) {
             if (capture_bounds && index >= CaptureBounds::dependencies) throw std::length_error("Resource capture dependencies");
             auto dependency = dependencies->GetAt(index);
@@ -403,14 +433,25 @@ static Platform::String^ resolve_resources(Platform::String^ local_path,
             if (wcsncmp(name->Data(), prefix, _countof(prefix) - 1) != 0) continue;
             if (capture_bounds) CaptureBounds::text(dependency->Id->Publisher->Data(), dependency->Id->Publisher->Length(), CaptureBounds::identity_units);
             if (wcscmp(dependency->Id->Publisher->Data(), publisher->Data()) != 0) continue;
-            if (framework_resources != nullptr) throw ref new Platform::FailureException();
             if (capture_bounds) CaptureBounds::text(dependency->InstalledLocation->Path->Data(), dependency->InstalledLocation->Path->Length(), CaptureBounds::path_units - 32);
-            framework_resources = Platform::String::Concat(
+            auto candidate = Platform::String::Concat(
                 dependency->InstalledLocation->Path, ref new Platform::String(L"\\resources"));
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+            if (!ver_token.empty() && ver_token != L"default") {
+                const std::wstring dep_name_str = name->Data();
+                if (dep_name_str.find(ver_token) != std::wstring::npos ||
+                    dep_name_str.find(ver_dash) != std::wstring::npos) {
+                    version_matched_framework = candidate;
+                }
+            }
+            if (framework_resources == nullptr) framework_resources = candidate;
+#else
+            if (framework_resources != nullptr) throw ref new Platform::FailureException();
+            framework_resources = candidate;
+#endif
         }
-        if (framework_resources != nullptr) resources = framework_resources;
-    } else {
-        CloseHandle(local_manifest);
+        if (version_matched_framework != nullptr) resources = version_matched_framework;
+        else if (framework_resources != nullptr) resources = framework_resources;
     }
     return resources;
 }

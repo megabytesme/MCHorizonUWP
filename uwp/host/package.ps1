@@ -7,6 +7,10 @@ param(
     [switch]$Game,
     [string]$Executable,
     [string]$GameBridge,
+    [string]$Engines,
+    [string]$EngineResources,
+    [string[]]$ResourceFrameworkNames,
+    [string[]]$EngineFrameworkNames,
     [string]$OutputDirectory,
     [string]$Resources,
     [ValidatePattern('^Horizon\.Asset\.[0-9-]+\.[0-9a-f]{20,30}$')][string]$ResourceFrameworkName,
@@ -63,7 +67,7 @@ if (-not $AngleBin) {
         'x64' { Join-Path $repositoryRoot '.local\vcpkg-x64\installed\x64-uwp-local\bin' }
         'arm64' { Join-Path $repositoryRoot '.local\vcpkg\installed\arm64-uwp-local\bin' }
     }
-    if ($candidate -and (Test-Path -LiteralPath $candidate)) { $AngleBin = $candidate }
+    if ($candidate -and (Test-Path -LiteralPath $candidate) -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $candidate) 'share\angle\copyright') -PathType Leaf)) { $AngleBin = $candidate }
 }
 $angleFiles = @()
 if ($AngleBin) {
@@ -98,6 +102,47 @@ Copy-Item -LiteralPath $metadata -Destination (Join-Path $stage 'HorizonUWP.winm
 if ($GameBridge) {
     Assert-PEArchitecture $GameBridge $Architecture
     Copy-Item -LiteralPath $GameBridge -Destination (Join-Path $stage 'horizon_uwp_game_bridge.dll') -Force
+}
+if ($Engines) {
+    $enginesRoot = Join-Path $stage 'engines'
+    New-Item -ItemType Directory -Force -Path $enginesRoot | Out-Null
+    foreach ($entry in ($Engines -split ';')) {
+        $trimmed = $entry.Trim()
+        if (-not $trimmed) { continue }
+        $pair = $trimmed -split '=', 2
+        if ($pair.Count -ne 2 -or -not $pair[0].Trim() -or -not $pair[1].Trim()) {
+            throw "Invalid -Engines entry '$trimmed'. Expected 'version=dllPath'."
+        }
+        $ver = $pair[0].Trim()
+        $dll = [IO.Path]::GetFullPath($pair[1].Trim())
+        if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw "Missing engine bridge DLL for ${ver}: $dll" }
+        Assert-PEArchitecture $dll $Architecture
+        $verDir = Join-Path $enginesRoot $ver
+        New-Item -ItemType Directory -Force -Path $verDir | Out-Null
+        Copy-Item -LiteralPath $dll -Destination (Join-Path $verDir 'horizon_uwp_game_bridge.dll') -Force
+        Write-Host "Staged Horizon engine $ver from $dll"
+    }
+}
+if ($EngineResources) {
+    $enginesRoot = Join-Path $stage 'engines'
+    foreach ($entry in ($EngineResources -split ';')) {
+        $trimmed = $entry.Trim()
+        if (-not $trimmed) { continue }
+        $pair = $trimmed -split '=', 2
+        if ($pair.Count -ne 2 -or -not $pair[0].Trim() -or -not $pair[1].Trim()) {
+            throw "Invalid -EngineResources entry '$trimmed'. Expected 'version=resourcesDir'."
+        }
+        $ver = $pair[0].Trim()
+        $resDir = [IO.Path]::GetFullPath($pair[1].Trim())
+        if (-not (Test-Path -LiteralPath (Join-Path $resDir 'horizon-resources.json') -PathType Leaf)) {
+            throw "Prepared resource manifest not found for engine $ver under $resDir"
+        }
+        $verResStage = Join-Path (Join-Path $enginesRoot $ver) 'resources'
+        if (Test-Path -LiteralPath $verResStage) { throw "Engine resource staging already exists for $ver." }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $verResStage) | Out-Null
+        Copy-Item -LiteralPath $resDir -Destination $verResStage -Recurse
+        Write-Host "Staged resources for Horizon engine $ver from $resDir"
+    }
 }
 if ($EmbeddedNativeMods) {
     if (-not (Test-Path -LiteralPath (Join-Path $EmbeddedNativeMods 'build-record.json') -PathType Leaf)) {
@@ -175,10 +220,11 @@ if ($AngleBin) {
 $wasmStage = Join-Path $stage 'horizon-wasm-std.wasm'
 if (Test-Path -LiteralPath $wasmStage) { throw 'Wasm standard library staging already exists; use a fresh OutputDirectory.' }
 if ($WasmStandardLibrary) {
-    $upstream = if ($release) { $release.upstream_commit } else { '0b14f8acfd97fa2c750e42795249dcc981178ca4' }
+    $upstream = if ($release) { $release.upstream_commit } else { 'c666da0ce8ba97d5542e9d321d40f9df10455e29' }
     $wasmStdHash = switch ($upstream) {
         '0b14f8acfd97fa2c750e42795249dcc981178ca4' { '123d39c44516ea2fed47f9a8099b5a96e35a675cf802a7e9aa4d149cb781296b' }
         '0a875da91dbb0fdcb7ba8c42c11341aa229af51a' { 'c1d04e08fb402134fb849ae6cb5d5af518c1e5612d715a75b3757c2a5bd3ec5f' }
+        'c666da0ce8ba97d5542e9d321d40f9df10455e29' { 'c1d04e08fb402134fb849ae6cb5d5af518c1e5612d715a75b3757c2a5bd3ec5f' }
         default { throw 'This Horizon build has no pinned shared Wasm standard library.' }
     }
     if ((Get-FileHash -LiteralPath $WasmStandardLibrary -Algorithm SHA256).Hash.ToLowerInvariant() -ne $wasmStdHash) {
@@ -243,6 +289,32 @@ if ($ResourceFrameworkName) {
     $manifestXml.Package.Dependencies.AppendChild($dependency) | Out-Null
     $manifest = $manifestXml.OuterXml
 }
+if ($ResourceFrameworkNames) {
+    $manifestXml = [xml]$manifest
+    $namespace = $manifestXml.DocumentElement.NamespaceURI
+    foreach ($rfName in $ResourceFrameworkNames) {
+        if (-not $rfName) { continue }
+        $dependency = $manifestXml.CreateElement('PackageDependency', $namespace)
+        $dependency.SetAttribute('Name', $rfName)
+        $dependency.SetAttribute('Publisher', $manifestXml.Package.Identity.Publisher)
+        $dependency.SetAttribute('MinVersion', '1.0.0.0')
+        $manifestXml.Package.Dependencies.AppendChild($dependency) | Out-Null
+    }
+    $manifest = $manifestXml.OuterXml
+}
+if ($EngineFrameworkNames) {
+    $manifestXml = [xml]$manifest
+    $namespace = $manifestXml.DocumentElement.NamespaceURI
+    foreach ($efName in $EngineFrameworkNames) {
+        if (-not $efName) { continue }
+        $dependency = $manifestXml.CreateElement('PackageDependency', $namespace)
+        $dependency.SetAttribute('Name', $efName)
+        $dependency.SetAttribute('Publisher', $manifestXml.Package.Identity.Publisher)
+        $dependency.SetAttribute('MinVersion', '1.0.0.0')
+        $manifestXml.Package.Dependencies.AppendChild($dependency) | Out-Null
+    }
+    $manifest = $manifestXml.OuterXml
+}
 if ($EmbeddedNativeMods) {
     $manifestXml = [xml]$manifest
     $manifestXml.Package.Properties.DisplayName = 'MCHorizonUWP Native Test'
@@ -250,7 +322,7 @@ if ($EmbeddedNativeMods) {
     $manifest = $manifestXml.OuterXml
 }
 if ($McpListener) {
-    if (-not $Game -or -not $GameBridge) { throw 'MCP listener capability requires a game host and bridge.' }
+    if (-not $Game -or (-not $GameBridge -and -not $Engines -and -not $EngineFrameworkNames)) { throw 'MCP listener capability requires a game host and bridge.' }
     $manifestXml = [xml]$manifest
     $namespace = $manifestXml.DocumentElement.NamespaceURI
     $capabilities = $manifestXml.Package.Capabilities
