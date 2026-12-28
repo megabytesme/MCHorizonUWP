@@ -695,6 +695,8 @@ bool hub_catalog_fetched = false;
 std::vector<horizon_uwp::hub::CatalogModEntry> hub_mods;
 bool hub_mods_loaded = false;
 std::wstring hub_status_banner;
+std::wstring hub_mods_search;
+int hub_mods_filter = 0; // 0=All, 1=Mods, 2=Resource/Data Packs, 3=Shaders, 4=Installed
 bool hub_progress_active = false;
 uint64_t hub_progress_received = 0;
 uint64_t hub_progress_total = 0;
@@ -1058,6 +1060,92 @@ std::wstring decode_utf8(const uint8_t* bytes, size_t length) {
 }
 
 #ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+void show_mod_detail_dialog(const std::wstring& active_id, const horizon_uwp::hub::CatalogModEntry& mod) {
+    try {
+        auto dialog = ref new ContentDialog();
+        dialog->Title = ref new Platform::String((mod.name + L" v" + mod.version).c_str());
+        auto scroll = ref new ScrollViewer();
+        scroll->MaxHeight = 420;
+        auto body = ref new StackPanel();
+        body->Spacing = 8;
+
+        auto make_tb = [](const std::wstring& s, double sz) {
+            auto tb = ref new TextBlock();
+            tb->Text = ref new Platform::String(s.c_str());
+            tb->FontSize = sz;
+            tb->TextWrapping = TextWrapping::Wrap;
+            return tb;
+        };
+
+        std::wstring meta = L"Minecraft " + active_id + L"  •  " + mod.kind;
+        if (!mod.authors.empty()) meta += L"  •  by " + mod.authors;
+        if (!mod.license.empty()) meta += L"  •  " + mod.license;
+        auto meta_tb = make_tb(meta, 13);
+        meta_tb->Opacity = 0.8;
+        body->Children->Append(meta_tb);
+
+        if (!mod.tags.empty()) {
+            std::wstring tag_line;
+            for (size_t i = 0; i < mod.tags.size(); ++i) {
+                if (i > 0) tag_line += L"  ";
+                tag_line += L"#" + mod.tags[i];
+            }
+            auto tag_tb = make_tb(tag_line, 12);
+            tag_tb->Opacity = 0.7;
+            body->Children->Append(tag_tb);
+        }
+
+        const std::wstring& desc = !mod.description.empty() ? mod.description : mod.summary;
+        if (!desc.empty()) {
+            auto desc_tb = make_tb(desc, 14);
+            body->Children->Append(desc_tb);
+        }
+
+        if (!mod.screenshots.empty()) {
+            for (size_t si = 0; si < mod.screenshots.size() && si < 2; ++si) {
+                try {
+                    std::wstring url = mod.screenshots[si];
+                    if (url.find(L"http") != 0) {
+                        url = L"https://horizon-rust.github.io/horizon-mods/" + url;
+                    }
+                    auto img = ref new Image();
+                    img->MaxHeight = 180;
+                    img->Stretch = Stretch::Uniform;
+                    img->ImageFailed += ref new ExceptionRoutedEventHandler([img](Platform::Object^, ExceptionRoutedEventArgs^) {
+                        img->Visibility = Visibility::Collapsed;
+                    });
+                    auto bmp = ref new BitmapImage();
+                    bmp->UriSource = ref new Uri(ref new Platform::String(url.c_str()));
+                    img->Source = bmp;
+                    body->Children->Append(img);
+                } catch (...) {}
+            }
+        }
+
+        scroll->Content = body;
+        dialog->Content = scroll;
+        if (!mod.installed) {
+            dialog->PrimaryButtonText = L"Install";
+            dialog->DefaultButton = ContentDialogButton::Primary;
+        }
+        dialog->CloseButtonText = L"Close";
+        Concurrency::create_task(dialog->ShowAsync()).then([active_id, mod](Concurrency::task<ContentDialogResult> t) {
+            try {
+                if (!mod.installed && t.get() == ContentDialogResult::Primary) {
+                    horizon_uwp::hub::install_mod_async(active_id, mod, [](std::wstring status) {
+                        if (!dispatcher) return;
+                        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status]() {
+                            hub_status_banner = status;
+                            hub_mods_loaded = false;
+                            refresh();
+                        }));
+                    });
+                }
+            } catch (...) {}
+        });
+    } catch (...) {}
+}
+
 void show_shell_only_account_dialog() {
     auto dialog = ref new ContentDialog();
     dialog->Title = L"Account";
@@ -3686,9 +3774,41 @@ void refresh() {
             if (!hub_status_banner.empty()) {
                 panel->Children->Append(text(ref new Platform::String(hub_status_banner.c_str()), 14));
             }
-            panel->Children->Append(action_button(L"Refresh Mods Catalog", ref new RoutedEventHandler(
+
+            // Search + Category Filter + Refresh controls
+            auto controls = ref new StackPanel();
+            controls->Orientation = Orientation::Horizontal;
+            controls->Spacing = 8;
+            controls->Margin = Thickness(0, 4, 0, 12);
+
+            auto search_box = ref new TextBox();
+            search_box->PlaceholderText = L"Search mods, tags, authors...";
+            search_box->Width = 240;
+            search_box->Text = ref new Platform::String(hub_mods_search.c_str());
+            search_box->TextChanged += ref new TextChangedEventHandler([search_box](Platform::Object^, TextChangedEventArgs^) {
+                hub_mods_search = search_box->Text ? std::wstring(search_box->Text->Data()) : L"";
+                refresh();
+            });
+            controls->Children->Append(search_box);
+
+            auto filter_box = ref new ComboBox();
+            filter_box->Items->Append(L"All");
+            filter_box->Items->Append(L"Mods");
+            filter_box->Items->Append(L"Packs");
+            filter_box->Items->Append(L"Shaders");
+            filter_box->Items->Append(L"Installed");
+            filter_box->SelectedIndex = hub_mods_filter;
+            filter_box->SelectionChanged += ref new SelectionChangedEventHandler([filter_box](Platform::Object^, SelectionChangedEventArgs^) {
+                if (filter_box->SelectedIndex >= 0 && filter_box->SelectedIndex != hub_mods_filter) {
+                    hub_mods_filter = filter_box->SelectedIndex;
+                    refresh();
+                }
+            });
+            controls->Children->Append(filter_box);
+
+            controls->Children->Append(action_button(L"Refresh", ref new RoutedEventHandler(
                 [active_id, commit, caps](Platform::Object^, RoutedEventArgs^) {
-                    hub_status_banner = L"Fetching horizon-rust/horizon-mods catalog...";
+                    hub_status_banner = L"Fetching horizon-mods catalog...";
                     refresh();
                     horizon_uwp::hub::fetch_compatible_mods_async(active_id, commit, caps,
                         [](std::vector<horizon_uwp::hub::CatalogModEntry> mods) {
@@ -3701,6 +3821,8 @@ void refresh() {
                             }));
                         });
                 })));
+            panel->Children->Append(controls);
+
             if (!hub_mods_loaded) {
                 hub_mods_loaded = true;
                 horizon_uwp::hub::fetch_compatible_mods_async(active_id, commit, caps,
@@ -3712,28 +3834,117 @@ void refresh() {
                         }));
                     });
             }
-            if (hub_mods.empty()) {
-                panel->Children->Append(text(L"No catalog mods loaded yet (click Refresh Mods Catalog, or drop .hmod files into LocalState\\mods\\" + ref new Platform::String(active_id.c_str()) + L"\\).", 14));
-            }
-            for (size_t i = 0; i < hub_mods.size(); ++i) {
-                const auto mod = hub_mods[i];
-                auto mod_card = ref new StackPanel();
-                mod_card->Children->Append(text(ref new Platform::String((mod.name + L" v" + mod.version).c_str()), 18));
-                mod_card->Children->Append(text(ref new Platform::String((L"Type: " + mod.kind + (mod.installed ? L" (Installed)" : L"")).c_str()), 14));
-                if (!mod.installed) {
-                    mod_card->Children->Append(action_button(L"Install", ref new RoutedEventHandler(
-                        [active_id, mod](Platform::Object^, RoutedEventArgs^) {
-                            horizon_uwp::hub::install_mod_async(active_id, mod, [](std::wstring status) {
-                                if (!dispatcher) return;
-                                dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status]() {
-                                    hub_status_banner = status;
-                                    hub_mods_loaded = false;
-                                    refresh();
-                                }));
-                            });
-                        })));
+
+            // Filter mods by search query & category
+            std::wstring q_lower = hub_mods_search;
+            for (auto& c : q_lower) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+            auto contains_icase = [&](const std::wstring& hay) {
+                if (q_lower.empty()) return true;
+                std::wstring h = hay;
+                for (auto& c : h) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+                return h.find(q_lower) != std::wstring::npos;
+            };
+
+            std::map<wchar_t, std::vector<horizon_uwp::hub::CatalogModEntry>> grouped;
+            size_t match_count = 0;
+            for (const auto& m : hub_mods) {
+                if (hub_mods_filter == 1 && m.kind != L"mod") continue;
+                if (hub_mods_filter == 2 && m.kind != L"resourcepack" && m.kind != L"datapack") continue;
+                if (hub_mods_filter == 3 && m.kind != L"shader" && m.kind != L"shaderpack") continue;
+                if (hub_mods_filter == 4 && !m.installed) continue;
+                if (!q_lower.empty()) {
+                    bool hit = contains_icase(m.name) || contains_icase(m.summary) || contains_icase(m.authors);
+                    for (const auto& tg : m.tags) { if (contains_icase(tg)) { hit = true; break; } }
+                    if (!hit) continue;
                 }
-                panel->Children->Append(card(mod_card));
+                wchar_t letter = L'#';
+                if (!m.name.empty()) {
+                    wchar_t ch = m.name[0];
+                    if (ch >= L'a' && ch <= L'z') ch = static_cast<wchar_t>(ch - L'a' + L'A');
+                    if (ch >= L'A' && ch <= L'Z') letter = ch;
+                }
+                grouped[letter].push_back(m);
+                ++match_count;
+            }
+
+            if (match_count == 0) {
+                panel->Children->Append(text(
+                    hub_mods.empty()
+                        ? (L"No catalog mods loaded yet (click Refresh, or drop .hmod files into LocalState\\mods\\" + ref new Platform::String(active_id.c_str()) + L"\\).")
+                        : L"No mods match your current search or filter.",
+                    14));
+            } else {
+                // Semantic alphabetical letter jump bar on top
+                auto jump_bar = ref new VariableSizedWrapGrid();
+                jump_bar->Orientation = Orientation::Horizontal;
+                jump_bar->ItemWidth = 38;
+                jump_bar->ItemHeight = 34;
+                jump_bar->Margin = Thickness(0, 0, 0, 12);
+                auto groups_host = ref new StackPanel();
+
+                for (const auto& kv : grouped) {
+                    wchar_t letter_str[2] = { kv.first, L'\0' };
+                    auto header = text(ref new Platform::String(letter_str), 22);
+                    header->FontWeight = Windows::UI::Text::FontWeights::Bold;
+                    header->Margin = Thickness(0, 12, 0, 4);
+                    groups_host->Children->Append(header);
+
+                    auto jump_btn = ref new Button();
+                    jump_btn->Content = ref new Platform::String(letter_str);
+                    jump_btn->Width = 34;
+                    jump_btn->Height = 30;
+                    jump_btn->Padding = Thickness(0);
+                    jump_btn->Click += ref new RoutedEventHandler([header](Platform::Object^, RoutedEventArgs^) {
+                        try { header->StartBringIntoView(); } catch (...) {}
+                    });
+                    jump_bar->Children->Append(jump_btn);
+
+                    for (const auto& mod : kv.second) {
+                        auto mod_card = ref new StackPanel();
+                        auto title_tb = text(ref new Platform::String((mod.name + L" v" + mod.version).c_str()), 17);
+                        title_tb->FontWeight = Windows::UI::Text::FontWeights::SemiBold;
+                        title_tb->Margin = Thickness(0, 0, 0, 2);
+                        mod_card->Children->Append(title_tb);
+
+                        std::wstring sub = mod.kind + (mod.installed ? L"  •  Installed" : L"");
+                        if (!mod.authors.empty()) sub += L"  •  " + mod.authors;
+                        auto sub_tb = text(ref new Platform::String(sub.c_str()), 12);
+                        sub_tb->Opacity = 0.75;
+                        sub_tb->Margin = Thickness(0, 0, 0, 4);
+                        mod_card->Children->Append(sub_tb);
+
+                        if (!mod.summary.empty()) {
+                            auto sum_tb = text(ref new Platform::String(mod.summary.c_str()), 13);
+                            sum_tb->Margin = Thickness(0, 0, 0, 6);
+                            mod_card->Children->Append(sum_tb);
+                        }
+
+                        auto row_btns = ref new StackPanel();
+                        row_btns->Orientation = Orientation::Horizontal;
+                        row_btns->Spacing = 8;
+                        row_btns->Children->Append(action_button(L"Details", ref new RoutedEventHandler(
+                            [active_id, mod](Platform::Object^, RoutedEventArgs^) {
+                                show_mod_detail_dialog(active_id, mod);
+                            })));
+                        if (!mod.installed) {
+                            row_btns->Children->Append(action_button(L"Install", ref new RoutedEventHandler(
+                                [active_id, mod](Platform::Object^, RoutedEventArgs^) {
+                                    horizon_uwp::hub::install_mod_async(active_id, mod, [](std::wstring status) {
+                                        if (!dispatcher) return;
+                                        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status]() {
+                                            hub_status_banner = status;
+                                            hub_mods_loaded = false;
+                                            refresh();
+                                        }));
+                                    });
+                                })));
+                        }
+                        mod_card->Children->Append(row_btns);
+                        groups_host->Children->Append(card(mod_card));
+                    }
+                }
+                panel->Children->Append(jump_bar);
+                panel->Children->Append(groups_host);
             }
         }
 #else
@@ -3824,6 +4035,88 @@ void refresh() {
                 hub_card->Children->Append(pb);
             }
             panel->Children->Append(card(hub_card));
+        }
+        {
+            const std::wstring active_id = horizon_uwp::bridge::selected_engine_id();
+            const auto* active_installed = horizon_uwp::bridge::find_installed_engine(active_id);
+            if (!active_installed && !hub_progress_active) {
+                horizon_uwp::hub::CatalogEngineEntry catalog_copy{};
+                catalog_copy.id = active_id;
+                catalog_copy.display_name = L"Minecraft " + active_id;
+                for (const auto& ce : hub_catalog.engines) {
+                    if (ce.id == active_id) { catalog_copy = ce; break; }
+                }
+                auto hero = ref new StackPanel();
+                hero->Spacing = 8;
+                auto ht = text(ref new Platform::String((catalog_copy.display_name + L" Engine Required").c_str()), 18);
+                ht->FontWeight = Windows::UI::Text::FontWeights::SemiBold;
+                ht->Margin = Thickness(0);
+                hero->Children->Append(ht);
+                auto hs = text(L"Install the modular engine Optional Package to enable Play, Microsoft Sign-In, and Asset Preparation.", 13);
+                hs->Opacity = 0.8;
+                hs->Margin = Thickness(0, 0, 0, 4);
+                hero->Children->Append(hs);
+                auto install_btn = ref new Button();
+                install_btn->Content = ref new Platform::String((L"Install " + catalog_copy.display_name + L" Engine").c_str());
+                install_btn->Padding = Thickness(18, 10, 18, 10);
+                install_btn->FontWeight = Windows::UI::Text::FontWeights::SemiBold;
+                try {
+                    auto res = Application::Current->Resources;
+                    if (res->HasKey(L"AccentButtonStyle")) {
+                        install_btn->Style = safe_cast<Windows::UI::Xaml::Style^>(res->Lookup(L"AccentButtonStyle"));
+                    }
+                } catch (...) {}
+                install_btn->Click += ref new RoutedEventHandler([active_id, catalog_copy](Platform::Object^, RoutedEventArgs^) {
+                    if (horizon_uwp::bridge::is_xbox_device()) {
+                        horizon_uwp::hub::show_xbox_supporting_package_dialog(active_id, []() {
+                            if (!dispatcher) return;
+                            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
+                        });
+                    } else {
+                        horizon_uwp::hub::download_and_install_engine_async(
+                            catalog_copy,
+                            [](std::wstring status, uint64_t received, uint64_t total, bool active) {
+                                if (!dispatcher) return;
+                                dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status, received, total, active]() {
+                                    const bool was_active = hub_progress_active;
+                                    hub_status_banner = status;
+                                    hub_progress_active = active;
+                                    hub_progress_received = received;
+                                    hub_progress_total = total;
+                                    if (was_active == active && hub_status_text_block && (!active || hub_progress_bar)) {
+                                        hub_status_text_block->Text = ref new Platform::String(status.c_str());
+                                        if (hub_progress_bar) {
+                                            if (total > 0) {
+                                                hub_progress_bar->IsIndeterminate = false;
+                                                double pct = (static_cast<double>(received) * 100.0) / static_cast<double>(total);
+                                                if (pct > 100.0) pct = 100.0;
+                                                hub_progress_bar->Value = pct;
+                                            } else {
+                                                hub_progress_bar->IsIndeterminate = true;
+                                            }
+                                        }
+                                    } else {
+                                        refresh();
+                                    }
+                                }));
+                            },
+                            [active_id, catalog_copy]() {
+                                if (!dispatcher) return;
+                                dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([active_id, catalog_copy]() {
+                                    std::wstring cid = active_id;
+                                    for (wchar_t& ch : cid) { if (ch == L'.') ch = L'-'; }
+                                    const std::wstring appx = L"Horizon.Engine." + cid + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
+                                    horizon_uwp::hub::show_device_portal_install_dialog(active_id, appx, catalog_copy.download_url, false, []() {
+                                        if (!dispatcher) return;
+                                        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
+                                    });
+                                }));
+                            });
+                    }
+                });
+                hero->Children->Append(install_btn);
+                panel->Children->Append(card(hero));
+            }
         }
 #endif
         auto renderer_status = text(renderer_known

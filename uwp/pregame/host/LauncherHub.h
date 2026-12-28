@@ -50,6 +50,7 @@ struct CatalogEngineEntry {
     std::wstring package_name;
     std::wstring download_url;
     std::wstring sha256;
+    uint64_t size_bytes = 0;
     horizon_uwp::bridge::EngineCapabilities capabilities;
 
     bool abi_compatible() const {
@@ -76,10 +77,47 @@ struct CatalogModEntry {
     std::wstring name;
     std::wstring version;
     std::wstring kind;
+    std::wstring summary;
+    std::wstring description;
+    std::wstring authors;
+    std::wstring license;
+    std::vector<std::wstring> tags;
+    std::vector<std::wstring> screenshots;
     std::wstring download_url;
     std::wstring sha256;
     bool installed = false;
 };
+
+inline uint64_t json_u64(Windows::Data::Json::JsonObject^ obj, const wchar_t* key, uint64_t def = 0) {
+    try {
+        auto k = ref new Platform::String(key);
+        if (!obj || !obj->HasKey(k)) return def;
+        auto v = obj->GetNamedValue(k);
+        if (v && v->ValueType == Windows::Data::Json::JsonValueType::Number) {
+            double n = v->GetNumber();
+            return n > 0.0 ? static_cast<uint64_t>(n) : def;
+        }
+    } catch (...) {}
+    return def;
+}
+
+inline std::vector<std::wstring> json_str_array(Windows::Data::Json::JsonObject^ obj, const wchar_t* key, size_t max_items = 8) {
+    std::vector<std::wstring> out;
+    try {
+        auto k = ref new Platform::String(key);
+        if (!obj || !obj->HasKey(k)) return out;
+        auto v = obj->GetNamedValue(k);
+        if (!v || v->ValueType != Windows::Data::Json::JsonValueType::Array) return out;
+        auto arr = v->GetArray();
+        for (unsigned i = 0; i < arr->Size && out.size() < max_items; ++i) {
+            auto item = arr->GetAt(i);
+            if (item && item->ValueType == Windows::Data::Json::JsonValueType::String) {
+                out.push_back(item->GetString()->Data());
+            }
+        }
+    } catch (...) {}
+    return out;
+}
 
 inline bool file_exists_w(const std::wstring& path) {
     WIN32_FILE_ATTRIBUTE_DATA data{};
@@ -194,6 +232,7 @@ inline bool parse_releases_catalog_json(Platform::String^ raw, ReleasesCatalog& 
             e.package_name = json_str(eobj, L"package_name");
             e.download_url = json_str(eobj, L"download_url");
             e.sha256 = json_str(eobj, L"sha256");
+            e.size_bytes = json_u64(eobj, L"size_bytes", 0);
             if (eobj->HasKey(L"packages") && eobj->GetNamedValue(L"packages")->ValueType == Windows::Data::Json::JsonValueType::Object) {
                 auto pkgs = eobj->GetNamedObject(L"packages");
                 auto arch_key = ref new Platform::String(arch.c_str());
@@ -203,6 +242,8 @@ inline bool parse_releases_catalog_json(Platform::String^ raw, ReleasesCatalog& 
                     if (!url.empty()) e.download_url = url;
                     auto sha = json_str(p, L"sha256");
                     if (!sha.empty()) e.sha256 = sha;
+                    auto sz = json_u64(p, L"size_bytes", 0);
+                    if (sz > 0) e.size_bytes = sz;
                 }
             }
             if (eobj->HasKey(L"capabilities") && eobj->GetNamedValue(L"capabilities")->ValueType == Windows::Data::Json::JsonValueType::Object) {
@@ -381,38 +422,38 @@ inline void download_and_install_engine_async(
     const std::wstring expected_sha = entry.sha256;
     const std::wstring display_name = entry.display_name;
     const std::wstring download_url = entry.download_url;
+    const uint64_t known_size = entry.size_bytes;
 
-    // Check whether an on-device .appx handler (Microsoft App Installer) is available before downloading 50+ MB.
-    auto temp = Windows::Storage::ApplicationData::Current->TemporaryFolder;
-    Concurrency::create_task(temp->CreateFileAsync(
-        L"horizon-appinstaller-probe.appx",
-        Windows::Storage::CreationCollisionOption::ReplaceExisting))
-        .then([](Windows::Storage::StorageFile^ probe_file) {
-            return Concurrency::create_task(Windows::System::Launcher::QueryFileSupportAsync(probe_file))
-                .then([probe_file](Concurrency::task<Windows::System::LaunchQuerySupportStatus> qt) {
-                    try { probe_file->DeleteAsync(); } catch (...) {}
-                    try { return qt.get() == Windows::System::LaunchQuerySupportStatus::Available; }
-                    catch (...) { return false; }
-                });
-        }).then([filename, expected_sha, display_name, download_url, on_progress, on_need_device_portal](Concurrency::task<bool> supported_task) {
+    // Verify Microsoft App Installer (ms-appinstaller:) is actually present BEFORE downloading 50+ MB.
+    // On Windows 10 Mobile without DesktopAppInstaller, QueryFileSupportAsync on .appx can return a
+    // false positive while ms-appinstaller: accurately reflects whether on-device App Installer exists.
+    auto check_uri = ref new Windows::Foundation::Uri(L"ms-appinstaller:?source=https://github.com/megabytesme/MCHorizonUWP");
+    Concurrency::create_task(Windows::System::Launcher::QueryUriSupportAsync(
+        check_uri, Windows::System::LaunchQuerySupportType::Uri))
+        .then([filename, expected_sha, display_name, download_url, known_size, on_progress, on_need_device_portal](Concurrency::task<Windows::System::LaunchQuerySupportStatus> qt) {
             bool has_installer = false;
-            try { has_installer = supported_task.get(); } catch (...) { has_installer = false; }
+            try { has_installer = (qt.get() == Windows::System::LaunchQuerySupportStatus::Available); } catch (...) { has_installer = false; }
             if (!has_installer) {
                 on_progress(L"App Installer not found on this device. Install " + filename + L" via Device Portal.", 0, 0, false);
                 if (on_need_device_portal) on_need_device_portal();
                 return;
             }
-            on_progress(L"Downloading " + display_name + L" package...", 0, 0, true);
+            // Indeterminate while connecting; switches to determinate as soon as streaming begins.
+            on_progress(L"Connecting to download " + display_name + L"...", 0, 0, true);
             auto url = ref new Windows::Foundation::Uri(ref new Platform::String(download_url.c_str()));
             auto http = ref new Windows::Web::Http::HttpClient();
             Concurrency::create_task(http->GetAsync(url, Windows::Web::Http::HttpCompletionOption::ResponseHeadersRead)).then(
-                [http, filename, expected_sha, display_name, on_progress, on_need_device_portal](Concurrency::task<Windows::Web::Http::HttpResponseMessage^> rt) {
+                [http, filename, expected_sha, display_name, known_size, on_progress, on_need_device_portal](Concurrency::task<Windows::Web::Http::HttpResponseMessage^> rt) {
                     try {
                         auto resp = rt.get();
                         resp->EnsureSuccessStatusCode();
-                        uint64_t total_len = 0;
+                        uint64_t total_len = known_size;
                         if (resp->Content && resp->Content->Headers && resp->Content->Headers->ContentLength) {
                             total_len = resp->Content->Headers->ContentLength->Value;
+                        }
+                        if (total_len > 0) {
+                            on_progress(L"Downloading " + display_name + L": 0 / " +
+                                std::to_wstring(total_len / (1024 * 1024)) + L" MB (0%)", 0, total_len, true);
                         }
                         auto stream = Concurrency::create_task(resp->Content->ReadAsInputStreamAsync()).get();
                         auto temp_folder = Windows::Storage::ApplicationData::Current->TemporaryFolder;
@@ -460,25 +501,22 @@ inline void download_and_install_engine_async(
                             return;
                         }
                         on_progress(L"Opening Windows App Installer for " + filename + L"...", total_len, total_len, false);
-                        Concurrency::create_task(temp_folder->GetFileAsync(ref new Platform::String(filename.c_str())))
-                            .then([](Windows::Storage::StorageFile^ file) {
-                                return Concurrency::create_task(Windows::System::Launcher::LaunchFileAsync(file));
-                            }).then([on_progress, on_need_device_portal, filename](Concurrency::task<bool> launched) {
-                                try {
-                                    if (!launched.get()) {
-                                        on_progress(L"App Installer unavailable. Install " + filename + L" via Device Portal.", 0, 0, false);
-                                        if (on_need_device_portal) on_need_device_portal();
-                                    }
-                                } catch (...) {
-                                    on_progress(L"App Installer unavailable. Install " + filename + L" via Device Portal.", 0, 0, false);
-                                    if (on_need_device_portal) on_need_device_portal();
-                                }
-                            });
+                        auto file = Concurrency::create_task(temp_folder->GetFileAsync(ref new Platform::String(filename.c_str()))).get();
+                        bool launched = false;
+                        try {
+                            launched = Concurrency::create_task(Windows::System::Launcher::LaunchFileAsync(file)).get();
+                        } catch (...) { launched = false; }
+                        if (!launched) {
+                            on_progress(L"App Installer unavailable. Install " + filename + L" via Device Portal.", 0, 0, false);
+                            if (on_need_device_portal) on_need_device_portal();
+                        }
                     } catch (Platform::Exception^ ex) {
                         on_progress(L"Engine download failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
+                    } catch (...) {
+                        on_progress(L"Engine download failed unexpectedly.", 0, 0, false);
                     }
-                });
-        });
+                }, Concurrency::task_continuation_context::use_arbitrary());
+        }, Concurrency::task_continuation_context::use_arbitrary());
 }
 
 inline void prepare_assets_streaming_async(
@@ -609,18 +647,21 @@ inline void prepare_assets_streaming_async(
                                     } catch (Platform::Exception^ ex) {
                                         on_progress(L"Asset streaming failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
                                         on_done(false);
+                                    } catch (...) {
+                                        on_progress(L"Asset streaming failed unexpectedly.", 0, 0, false);
+                                        on_done(false);
                                     }
-                                });
+                                }, Concurrency::task_continuation_context::use_arbitrary());
                         } catch (Platform::Exception^ ex) {
                             on_progress(L"Version metadata failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
                             on_done(false);
                         }
-                    });
+                    }, Concurrency::task_continuation_context::use_arbitrary());
             } catch (Platform::Exception^ ex) {
                 on_progress(L"Mojang manifest fetch failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
                 on_done(false);
             }
-        });
+        }, Concurrency::task_continuation_context::use_arbitrary());
 }
 
 inline std::wstring parse_toml_field_w(const std::wstring& text, const std::wstring& key) {
@@ -695,6 +736,16 @@ inline void fetch_compatible_mods_async(
                         m.name = json_str(proj, L"name", id);
                         m.version = json_str(matched_ver, L"version", L"latest");
                         m.kind = kind;
+                        m.summary = json_str(proj, L"summary");
+                        m.description = json_str(proj, L"description", m.summary);
+                        m.license = json_str(proj, L"license");
+                        auto author_vec = json_str_array(proj, L"authors", 4);
+                        for (size_t ai = 0; ai < author_vec.size(); ++ai) {
+                            if (ai > 0) m.authors += L", ";
+                            m.authors += author_vec[ai];
+                        }
+                        m.tags = json_str_array(proj, L"tags", 8);
+                        m.screenshots = json_str_array(proj, L"screenshots", 3);
                         m.download_url = url;
                         m.sha256 = json_str(fobj, L"sha256");
                         const bool is_shader = (kind == L"shader" || kind == L"shaderpack");
@@ -703,10 +754,16 @@ inline void fetch_compatible_mods_async(
                             : (mods_dir + L"\\" + m.id + L".hmod"));
                         mods.push_back(std::move(m));
                     }
+                    std::sort(mods.begin(), mods.end(), [](const CatalogModEntry& a, const CatalogModEntry& b) {
+                        std::wstring la = a.name, lb = b.name;
+                        for (auto& c : la) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+                        for (auto& c : lb) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+                        return la < lb;
+                    });
                 }
             } catch (...) {}
             on_done(std::move(mods));
-        });
+        }, Concurrency::task_continuation_context::use_arbitrary());
 }
 
 inline void install_mod_async(
@@ -753,8 +810,10 @@ inline void install_mod_async(
                 on_status(L"Installed " + mod.name + L" v" + mod.version + L".");
             } catch (Platform::Exception^ ex) {
                 on_status(L"Mod install failed: " + std::wstring(ex->Message->Data()));
+            } catch (...) {
+                on_status(L"Mod install failed unexpectedly.");
             }
-        });
+        }, Concurrency::task_continuation_context::use_arbitrary());
 }
 
 } // namespace horizon_uwp::hub
