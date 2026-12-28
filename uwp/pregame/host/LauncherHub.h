@@ -1369,15 +1369,12 @@ inline void install_mod_async(
                     }
                 }
                 CloseHandle(h);
-                // Also sync into shared game\horizon-mods\ so the engine loads the installed mod immediately!
+                // Enable the newly installed mod in shared game\horizon-mods.txt (mod.<id>:true)
+                // Do NOT copy into game\horizon-mods\ because UWP already scans mods\<engine_id>\ directly
+                // (copying into both causes "Duplicate mod id").
                 if (!is_shader) {
                     const std::wstring game_dir = local + L"\\game";
-                    const std::wstring live_mods = game_dir + L"\\horizon-mods";
                     CreateDirectoryW(game_dir.c_str(), nullptr);
-                    CreateDirectoryW(live_mods.c_str(), nullptr);
-                    const std::wstring live_path = live_mods + L"\\" + mod.id + L".hmod";
-                    CopyFile2(dest_path.c_str(), live_path.c_str(), nullptr);
-                    // Enable the newly installed mod in game\horizon-mods.txt (mod.<id>:true)
                     const std::wstring mods_txt = game_dir + L"\\horizon-mods.txt";
                     std::string id_utf8;
                     for (wchar_t wc : mod.id) id_utf8.push_back(static_cast<char>(wc & 0x7F));
