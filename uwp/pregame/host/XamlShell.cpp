@@ -1,6 +1,7 @@
 // Native UWP XAML shell. Windows Mobile reuses the primary CoreWindow for the game.
 #using <Microsoft.UI.Xaml.winmd>
 #include <windows.h>
+#include <collection.h>
 #include <d3d11_1.h>
 #include <dxgi1_4.h>
 #include <ppltasks.h>
@@ -3874,77 +3875,91 @@ void refresh() {
                         : L"No mods match your current search or filter.",
                     14));
             } else {
-                // Semantic alphabetical letter jump bar on top
-                auto jump_bar = ref new VariableSizedWrapGrid();
-                jump_bar->Orientation = Orientation::Horizontal;
-                jump_bar->ItemWidth = 38;
-                jump_bar->ItemHeight = 34;
-                jump_bar->Margin = Thickness(0, 0, 0, 12);
-                auto groups_host = ref new StackPanel();
-
+                // True native UWP SemanticZoom:
+                // - ZoomedInView: ListView bound to grouped CollectionViewSource (sticky current letter header on top; tapping any header zooms out!)
+                // - ZoomedOutView: GridView of all letters (tapping any letter jumps straight to that section and zooms back in!)
+                auto groups = ref new Platform::Collections::Vector<Platform::Object^>();
                 for (const auto& kv : grouped) {
+                    auto grp = ref new Windows::Foundation::Collections::PropertySet();
                     wchar_t letter_str[2] = { kv.first, L'\0' };
-                    auto header = text(ref new Platform::String(letter_str), 22);
-                    header->FontWeight = Windows::UI::Text::FontWeights::Bold;
-                    header->Margin = Thickness(0, 12, 0, 4);
-                    groups_host->Children->Append(header);
-
-                    auto jump_btn = ref new Button();
-                    jump_btn->Content = ref new Platform::String(letter_str);
-                    jump_btn->Width = 34;
-                    jump_btn->Height = 30;
-                    jump_btn->Padding = Thickness(0);
-                    jump_btn->Click += ref new RoutedEventHandler([header](Platform::Object^, RoutedEventArgs^) {
-                        try { header->StartBringIntoView(); } catch (...) {}
-                    });
-                    jump_bar->Children->Append(jump_btn);
-
+                    grp->Insert(L"Key", ref new Platform::String(letter_str));
+                    auto items = ref new Platform::Collections::Vector<Platform::Object^>();
                     for (const auto& mod : kv.second) {
-                        auto mod_card = ref new StackPanel();
-                        auto title_tb = text(ref new Platform::String((mod.name + L" v" + mod.version).c_str()), 17);
-                        title_tb->FontWeight = Windows::UI::Text::FontWeights::SemiBold;
-                        title_tb->Margin = Thickness(0, 0, 0, 2);
-                        mod_card->Children->Append(title_tb);
-
+                        auto item = ref new Windows::Foundation::Collections::PropertySet();
+                        item->Insert(L"Id", ref new Platform::String(mod.id.c_str()));
+                        item->Insert(L"Title", ref new Platform::String((mod.name + L" v" + mod.version).c_str()));
                         std::wstring sub = mod.kind + (mod.installed ? L"  •  Installed" : L"");
                         if (!mod.authors.empty()) sub += L"  •  " + mod.authors;
-                        auto sub_tb = text(ref new Platform::String(sub.c_str()), 12);
-                        sub_tb->Opacity = 0.75;
-                        sub_tb->Margin = Thickness(0, 0, 0, 4);
-                        mod_card->Children->Append(sub_tb);
-
-                        if (!mod.summary.empty()) {
-                            auto sum_tb = text(ref new Platform::String(mod.summary.c_str()), 13);
-                            sum_tb->Margin = Thickness(0, 0, 0, 6);
-                            mod_card->Children->Append(sum_tb);
-                        }
-
-                        auto row_btns = ref new StackPanel();
-                        row_btns->Orientation = Orientation::Horizontal;
-                        row_btns->Spacing = 8;
-                        row_btns->Children->Append(action_button(L"Details", ref new RoutedEventHandler(
-                            [active_id, mod](Platform::Object^, RoutedEventArgs^) {
-                                show_mod_detail_dialog(active_id, mod);
-                            })));
-                        if (!mod.installed) {
-                            row_btns->Children->Append(action_button(L"Install", ref new RoutedEventHandler(
-                                [active_id, mod](Platform::Object^, RoutedEventArgs^) {
-                                    horizon_uwp::hub::install_mod_async(active_id, mod, [](std::wstring status) {
-                                        if (!dispatcher) return;
-                                        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status]() {
-                                            hub_status_banner = status;
-                                            hub_mods_loaded = false;
-                                            refresh();
-                                        }));
-                                    });
-                                })));
-                        }
-                        mod_card->Children->Append(row_btns);
-                        groups_host->Children->Append(card(mod_card));
+                        item->Insert(L"Subtitle", ref new Platform::String(sub.c_str()));
+                        item->Insert(L"Summary", ref new Platform::String(mod.summary.c_str()));
+                        items->Append(item);
                     }
+                    grp->Insert(L"Items", items);
+                    groups->Append(grp);
                 }
-                panel->Children->Append(jump_bar);
-                panel->Children->Append(groups_host);
+
+                auto cvs = ref new Windows::UI::Xaml::Data::CollectionViewSource();
+                cvs->IsSourceGrouped = true;
+                cvs->ItemsPath = ref new PropertyPath(L"Items");
+                cvs->Source = groups;
+
+                auto zoomed_in = ref new ListView();
+                zoomed_in->ItemsSource = cvs->View;
+                zoomed_in->IsItemClickEnabled = true;
+                zoomed_in->SelectionMode = ListViewSelectionMode::None;
+                zoomed_in->ShowsScrollingPlaceholders = false;
+
+                auto group_style = ref new GroupStyle();
+                group_style->HidesIfEmpty = true;
+                try {
+                    group_style->HeaderTemplate = safe_cast<DataTemplate^>(Windows::UI::Xaml::Markup::XamlReader::Load(
+                        L"<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'>"
+                        L"<Border Padding='8,6,8,6' Margin='0,4,0,2'>"
+                        L"<TextBlock Text='{Binding Key}' FontSize='22' FontWeight='Bold' />"
+                        L"</Border></DataTemplate>"));
+                    zoomed_in->ItemTemplate = safe_cast<DataTemplate^>(Windows::UI::Xaml::Markup::XamlReader::Load(
+                        L"<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'>"
+                        L"<StackPanel Padding='8,8,8,8' Spacing='2'>"
+                        L"<TextBlock Text='{Binding Title}' FontSize='16' FontWeight='SemiBold' TextWrapping='Wrap' />"
+                        L"<TextBlock Text='{Binding Subtitle}' FontSize='12' Opacity='0.75' TextWrapping='Wrap' />"
+                        L"<TextBlock Text='{Binding Summary}' FontSize='13' Opacity='0.9' TextWrapping='Wrap' MaxLines='2' />"
+                        L"</StackPanel></DataTemplate>"));
+                } catch (...) {}
+                zoomed_in->GroupStyle->Append(group_style);
+
+                zoomed_in->ItemClick += ref new ItemClickEventHandler([active_id](Platform::Object^, ItemClickEventArgs^ args) {
+                    try {
+                        auto ps = dynamic_cast<Windows::Foundation::Collections::IPropertySet^>(args->ClickedItem);
+                        if (!ps || !ps->HasKey(L"Id")) return;
+                        auto id_str = dynamic_cast<Platform::String^>(ps->Lookup(L"Id"));
+                        if (!id_str) return;
+                        const std::wstring target_id = id_str->Data();
+                        for (const auto& mod : hub_mods) {
+                            if (mod.id == target_id) {
+                                show_mod_detail_dialog(active_id, mod);
+                                break;
+                            }
+                        }
+                    } catch (...) {}
+                });
+
+                auto zoomed_out = ref new GridView();
+                zoomed_out->ItemsSource = cvs->View->CollectionGroups;
+                zoomed_out->SelectionMode = ListViewSelectionMode::None;
+                try {
+                    zoomed_out->ItemTemplate = safe_cast<DataTemplate^>(Windows::UI::Xaml::Markup::XamlReader::Load(
+                        L"<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'>"
+                        L"<Border Width='56' Height='56' CornerRadius='6' Background='{ThemeResource SystemControlHighlightAccentBrush}' Margin='4'>"
+                        L"<TextBlock Text='{Binding Group.Key}' FontSize='22' FontWeight='Bold' Foreground='White' "
+                        L"HorizontalAlignment='Center' VerticalAlignment='Center' />"
+                        L"</Border></DataTemplate>"));
+                } catch (...) {}
+
+                auto sz = ref new SemanticZoom();
+                sz->ZoomedInView = zoomed_in;
+                sz->ZoomedOutView = zoomed_out;
+                sz->Height = 460;
+                panel->Children->Append(sz);
             }
         }
 #else

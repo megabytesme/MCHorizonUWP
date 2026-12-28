@@ -42,10 +42,12 @@ if (Test-Path -LiteralPath $stage) {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
 
-$engineStageDir = Join-Path (Join-Path $stage 'engines') $EngineId
-New-Item -ItemType Directory -Force -Path $engineStageDir, (Join-Path $stage 'Assets') | Out-Null
+$dllFileName = "horizon_uwp_game_bridge_$($cleanId -replace '-', '_').dll"
+New-Item -ItemType Directory -Force -Path $stage, (Join-Path $stage 'Assets') | Out-Null
 
-$bridgeDest = Join-Path $engineStageDir 'horizon_uwp_game_bridge.dll'
+# Place the uniquely named bridge DLL + engine.json in the Optional Package root
+# so LoadPackagedLibrary(<bare filename>) resolves cleanly on both Windows 10 Mobile and Desktop.
+$bridgeDest = Join-Path $stage $dllFileName
 Copy-Item -LiteralPath $BridgeDll -Destination $bridgeDest -Force
 $bridgeHash = (Get-FileHash -LiteralPath $bridgeDest -Algorithm SHA256).Hash.ToLowerInvariant()
 
@@ -54,7 +56,7 @@ if ($WasmStandardLibrary) {
     if (-not (Test-Path -LiteralPath $WasmStandardLibrary -PathType Leaf)) {
         throw "Missing Wasm standard library: $WasmStandardLibrary"
     }
-    Copy-Item -LiteralPath $WasmStandardLibrary -Destination (Join-Path $engineStageDir 'horizon-wasm-std.wasm') -Force
+    Copy-Item -LiteralPath $WasmStandardLibrary -Destination (Join-Path $stage 'horizon-wasm-std.wasm') -Force
     $hasWasm = $true
 }
 
@@ -77,7 +79,7 @@ $manifestObj = [ordered]@{
     horizon_commit    = $HorizonCommit
     resource_schema   = 7
     archive_format    = 'hzdata-v2'
-    entrypoint        = 'horizon_uwp_game_bridge.dll'
+    entrypoint        = $dllFileName
     sha256            = $bridgeHash
     capabilities      = [ordered]@{
         content_mods      = $true
@@ -87,7 +89,7 @@ $manifestObj = [ordered]@{
     }
 }
 $engineJson = $manifestObj | ConvertTo-Json -Depth 5
-Set-Content -Path (Join-Path $engineStageDir 'engine.json') -Value $engineJson -Encoding UTF8
+[IO.File]::WriteAllText((Join-Path $stage 'engine.json'), $engineJson, [Text.UTF8Encoding]::new($false))
 
 $brandAssets = Join-Path $hostDir 'Assets'
 Copy-Item -LiteralPath (Join-Path $brandAssets 'StoreLogo.png') -Destination (Join-Path $stage 'Assets\StoreLogo.png') -Force

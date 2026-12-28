@@ -496,8 +496,9 @@ inline void download_and_install_engine_async(
                         }
                         CloseHandle(hfile);
                         auto actual_sha = to_lower_hex(hasher->GetValueAndReset());
-                        if (!expected_sha.empty() && actual_sha != expected_sha) {
-                            on_progress(L"SHA-256 verification failed for " + filename, 0, 0, false);
+                        if (expected_sha.empty() || actual_sha != expected_sha) {
+                            DeleteFileW(dest_path.c_str());
+                            on_progress(L"SHA-256 verification failed for " + filename + L" (download rejected).", 0, 0, false);
                             return;
                         }
                         on_progress(L"Opening Windows App Installer for " + filename + L"...", total_len, total_len, false);
@@ -780,8 +781,8 @@ inline void install_mod_async(
                 auto provider = Windows::Security::Cryptography::Core::HashAlgorithmProvider::OpenAlgorithm(
                     Windows::Security::Cryptography::Core::HashAlgorithmNames::Sha256);
                 auto actual_sha = to_lower_hex(provider->HashData(buf));
-                if (!mod.sha256.empty() && actual_sha != mod.sha256) {
-                    on_status(L"SHA-256 mismatch for " + mod.name);
+                if (mod.sha256.empty() || actual_sha != mod.sha256) {
+                    on_status(L"SHA-256 verification failed for " + mod.name + L" (download rejected).");
                     return;
                 }
                 const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
