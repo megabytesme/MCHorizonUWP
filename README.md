@@ -43,7 +43,7 @@ Both launchers enforce `launcher_abi_min <= LAUNCHER_ABI <= launcher_abi_max` (`
 
 ## Building From Source (Optional — For Developers & Custom Native Mods)
 
-To build custom statically-linked native Rust mods (`kind = "native-mod"`) or package from source:
+See [docs/building.md](docs/building.md) for full prerequisites, patch application, and `native-mod` instructions. Quick start:
 
 ```powershell
 # Build & test the WinUI 3 Builder
@@ -52,7 +52,7 @@ cd uwp\builder
 dotnet run --project .\Tests\Horizon.Builder.Tests.csproj -c Release
 
 # Package a Path 2 Main Shell (zero bundled engines)
-.\uwp\host\package.ps1 -Architecture x64 -Game -ShellOnly -IdentityName MCHorizonUWP -Publisher "CN=MegaBytesMe" -PackageVersion 0.4.0.0 -McpListener
+.\uwp\host\package.ps1 -Architecture x64 -Game -ShellOnly -IdentityName MCHorizonUWP -Publisher "CN=MegaBytesMe" -PackageVersion 1.0.0.0 -McpListener
 
 # Package a signed Optional Engine Package
 .\uwp\host\package-engine.ps1 -EngineId 26.4.1 -BridgeDll <path-to-dll> -Architecture x64 -Sign

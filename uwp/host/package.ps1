@@ -235,7 +235,7 @@ if ($WasmStandardLibrary) {
         throw 'The shared Wasm standard library does not match the Horizon source revision.'
     }
     Copy-Item -LiteralPath $WasmStandardLibrary -Destination $wasmStage
-    Copy-Item -LiteralPath (Join-Path $repositoryRoot 'uwp/code-generation-probe/wasmtime/LICENSE.wasmtime') -Destination (Join-Path $licenseStage 'Wasmtime.txt')
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot 'LICENSES/Wasmtime.txt') -Destination (Join-Path $licenseStage 'Wasmtime.txt')
 }
 Copy-Item -LiteralPath (Join-Path $repositoryRoot 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $stage 'THIRD_PARTY_NOTICES.md') -Force
 $manifest = (Get-Content (Join-Path $hostDir 'AppxManifest.xml') -Raw).Replace('ProcessorArchitecture="x64"', "ProcessorArchitecture=`"$Architecture`"")
