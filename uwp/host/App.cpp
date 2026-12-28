@@ -670,6 +670,7 @@ extern "C" int32_t __cdecl horizon_uwp_prepare_native_renderer();
 #endif
 extern "C" int __cdecl horizon_uwp_xaml_start();
 extern "C" void __cdecl horizon_uwp_page_refresh_tile();
+extern "C" void __cdecl horizon_uwp_ensure_panorama_pack(const uint16_t* ver_dir, size_t len);
 extern "C" int32_t __cdecl horizon_uwp_page_show_game(int);
 extern "C" int __cdecl horizon_uwp_page_exit_after_game();
 extern "C" void __cdecl horizon_uwp_open_game_view();
@@ -904,6 +905,63 @@ using namespace Windows::ApplicationModel::Core;
 using namespace Windows::Foundation;
 using namespace Windows::UI::Core;
 
+#ifdef HORIZON_UWP_GAME_BRIDGE
+static void configure_uwp_cpu_name_env() {
+    static bool initialized = false;
+    if (initialized) return;
+    initialized = true;
+    try {
+        std::wstring product;
+        std::wstring sku;
+        try {
+            auto info = ref new Windows::Security::ExchangeActiveSyncProvisioning::EasClientDeviceInformation();
+            if (info->SystemProductName && info->SystemProductName->Length() > 0)
+                product = info->SystemProductName->Data();
+            if (info->SystemSku && info->SystemSku->Length() > 0)
+                sku = info->SystemSku->Data();
+        } catch (...) {}
+
+        auto contains_ci = [](const std::wstring& hay, const wchar_t* needle) -> bool {
+            std::wstring h = hay;
+            std::wstring n = needle;
+            for (auto& c : h) c = static_cast<wchar_t>(towlower(c));
+            for (auto& c : n) c = static_cast<wchar_t>(towlower(c));
+            return h.find(n) != std::wstring::npos;
+        };
+
+        std::wstring combined = product + L" " + sku;
+        std::wstring cpu_name;
+        if (contains_ci(combined, L"rm-1085") || contains_ci(combined, L"rm-1116") || contains_ci(combined, L"lumia 950 xl")) {
+            cpu_name = L"Qualcomm Snapdragon 810";
+        } else if (contains_ci(combined, L"rm-1104") || contains_ci(combined, L"rm-1105") || contains_ci(combined, L"rm-1118") || contains_ci(combined, L"lumia 950")) {
+            cpu_name = L"Qualcomm Snapdragon 808";
+        } else if (contains_ci(combined, L"elite x3") || contains_ci(combined, L"idol 4s")) {
+            cpu_name = L"Qualcomm Snapdragon 820";
+        } else if (contains_ci(combined, L"lumia 650")) {
+            cpu_name = L"Qualcomm Snapdragon 212";
+        } else if (contains_ci(combined, L"lumia 550")) {
+            cpu_name = L"Qualcomm Snapdragon 210";
+        } else if (contains_ci(combined, L"sq1")) {
+            cpu_name = L"Microsoft SQ1";
+        } else if (contains_ci(combined, L"sq2")) {
+            cpu_name = L"Microsoft SQ2";
+        } else if (contains_ci(combined, L"sq3")) {
+            cpu_name = L"Microsoft SQ3";
+        } else {
+            SYSTEM_INFO si{};
+            GetNativeSystemInfo(&si);
+            if (si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64 ||
+                si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM) {
+                cpu_name = L"ARMv8 Processor";
+            }
+        }
+        if (!cpu_name.empty()) {
+            _wputenv_s(L"HORIZON_UWP_CPU_NAME", cpu_name.c_str());
+        }
+    } catch (...) {}
+}
+#endif
+
 ref class AppView sealed : IFrameworkView {
 internal:
     AppView() : renderer_(new horizon_uwp::Dx11Renderer()), closed_(false), visible_(true) {}
@@ -970,6 +1028,9 @@ public:
         auto local_path = Windows::Storage::ApplicationData::Current->LocalFolder->Path;
         auto resources = resolve_resources(local_path);
         auto game = Platform::String::Concat(local_path, ref new Platform::String(L"\\game"));
+#ifdef HORIZON_UWP_GAME_BRIDGE
+        configure_uwp_cpu_name_env();
+#endif
 #ifdef HORIZON_UWP_ACCOUNT
         // The native account dialog needs an active CoreWindow before the game event loop starts.
         window_->Activate();
@@ -1368,6 +1429,9 @@ static void run_game_in_primary_view() {
                         return;
                     }
                     horizon_uwp_trace_shell_event("game worker entering the Rust bridge");
+                    configure_uwp_cpu_name_env();
+                    horizon_uwp_ensure_panorama_pack(
+                        reinterpret_cast<const uint16_t*>(resources->Data()), resources->Length());
                     const int32_t result = horizon_uwp_run_prepared(
                         reinterpret_cast<const uint16_t*>(resources->Data()), resources->Length(),
                         reinterpret_cast<const uint16_t*>(game->Data()), game->Length(), renderer);

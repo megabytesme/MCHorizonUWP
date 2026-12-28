@@ -698,14 +698,23 @@ struct NativeRendererProbe {
 };
 
 NativeRendererProbe probe_native_renderer() {
-    const D3D_FEATURE_LEVEL requested[] = { D3D_FEATURE_LEVEL_9_1 };
+    const D3D_FEATURE_LEVEL requested[] = {
+        D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0,
+        D3D_FEATURE_LEVEL_9_3, D3D_FEATURE_LEVEL_9_2, D3D_FEATURE_LEVEL_9_1,
+    };
     D3D_FEATURE_LEVEL selected = static_cast<D3D_FEATURE_LEVEL>(0);
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
     HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT, requested, ARRAYSIZE(requested), D3D11_SDK_VERSION,
         &device, &selected, &context);
-    if (SUCCEEDED(result) && selected != D3D_FEATURE_LEVEL_9_1) result = DXGI_ERROR_UNSUPPORTED;
+    if (FAILED(result)) {
+        // Retry without 11_1 for older D3D11 runtimes.
+        result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, requested + 1, ARRAYSIZE(requested) - 1, D3D11_SDK_VERSION,
+            &device, &selected, &context);
+    }
     // This probes device support only. The game uses a XAML composition panel.
     return { result, selected };
 }
@@ -841,7 +850,7 @@ Platform::String^ renderer_label(unsigned renderer) {
         case 0: return L"Direct3D 11 (native, feature level 9_1)";
         case 1: return L"ANGLE (OpenGL ES 3.0)";
         case 2: return L"Direct3D 12";
-        case 3: return L"Direct3D 11 (wgpu, auto feature level / FL9_1 contract)";
+        case 3: return L"Direct3D 11 (wgpu)";
         default: return L"Unknown renderer";
     }
 }
@@ -5546,6 +5555,27 @@ protected:
             [](SwapChainPanel^, Platform::Object^) { update_game_surface_metrics(); });
         game_surface->Loaded += ref new RoutedEventHandler(
             [](Platform::Object^, RoutedEventArgs^) { update_game_surface_metrics(); });
+        try {
+            auto app_view = ApplicationView::GetForCurrentView();
+            if (Windows::Foundation::Metadata::ApiInformation::IsApiContractPresent(
+                    L"Windows.Phone.PhoneContract", 1)) {
+                app_view->SetDesiredBoundsMode(ApplicationViewBoundsMode::UseCoreWindow);
+            }
+            app_view->VisibleBoundsChanged += ref new TypedEventHandler<ApplicationView^, Platform::Object^>(
+                [](ApplicationView^, Platform::Object^) {
+                    if (shell_root) shell_root->UpdateLayout();
+                    update_game_surface_metrics();
+                });
+        } catch (...) {}
+        try {
+            if (auto cw = CoreWindow::GetForCurrentThread()) {
+                cw->SizeChanged += ref new TypedEventHandler<CoreWindow^, WindowSizeChangedEventArgs^>(
+                    [](CoreWindow^, WindowSizeChangedEventArgs^) {
+                        if (shell_root) shell_root->UpdateLayout();
+                        update_game_surface_metrics();
+                    });
+            }
+        } catch (...) {}
         horizon_uwp_register_game_surface(reinterpret_cast<void*>(reinterpret_cast<IUnknown*>(game_surface)));
         shell_root->Children->Append(game_surface);
         game_loading_overlay = ref new Grid();
@@ -6194,6 +6224,17 @@ extern "C" void __cdecl horizon_uwp_page_game_menu_shown() {
     horizon_uwp_dispatch_ui_sync(game_menu_shown_on_ui, nullptr);
 }
 
+extern "C" void __cdecl horizon_uwp_ensure_panorama_pack(const uint16_t* ver_dir, size_t len) {
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+    if (!ver_dir || len == 0) return;
+    std::wstring path(reinterpret_cast<const wchar_t*>(ver_dir), len);
+    horizon_uwp::hub::ensure_panorama_pack_upgraded(path);
+#else
+    (void)ver_dir;
+    (void)len;
+#endif
+}
+
 extern "C" int32_t __cdecl horizon_uwp_page_show_game(int show) {
     page_switch_error[0] = 0;
     if (!dispatcher) {
@@ -6234,7 +6275,32 @@ extern "C" int32_t __cdecl horizon_uwp_page_show_game(int show) {
             const bool panel_renderer = renderer < kRendererCount;
             game_surface->Opacity = panel_renderer ? 1.0 : 0.0;
             game_surface->IsHitTestVisible = panel_renderer;
+            try {
+                auto app_view = ApplicationView::GetForCurrentView();
+                if (Windows::Foundation::Metadata::ApiInformation::IsApiContractPresent(
+                        L"Windows.Phone.PhoneContract", 1)) {
+                    app_view->SetDesiredBoundsMode(ApplicationViewBoundsMode::UseCoreWindow);
+                }
+            } catch (...) {}
+            if (shell_root) shell_root->UpdateLayout();
             update_game_surface_metrics();
+            // On Windows 10 Mobile, TryEnterFullScreenMode() hides the soft nav bar asynchronously.
+            // Schedule a post-fullscreen layout & surface-metrics refresh so initial launch is uncropped.
+            try {
+                auto settle_timer = ref new DispatcherTimer();
+                TimeSpan delay{};
+                delay.Duration = 2500000; // 250 ms
+                settle_timer->Interval = delay;
+                settle_timer->Tick += ref new EventHandler<Platform::Object^>(
+                    [settle_timer](Platform::Object^, Platform::Object^) {
+                        settle_timer->Stop();
+                        if (game_view_active) {
+                            if (shell_root) shell_root->UpdateLayout();
+                            update_game_surface_metrics();
+                        }
+                    });
+                settle_timer->Start();
+            } catch (...) {}
             if (launcher_content) launcher_content->Visibility = Visibility::Collapsed;
             page->Visibility = Visibility::Visible;
             if (game_loading_overlay) game_loading_overlay->Visibility =

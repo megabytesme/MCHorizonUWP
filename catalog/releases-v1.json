@@ -5,12 +5,12 @@
                      "version":  "1.0.0",
                      "abi_version":  1,
                      "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP_1.0.0.0_x64.appx",
-                     "sha256":  "41a3caf8ddf16a2403d4f4ce38a1eaf038a4576b28a51191f0811ae19cb42484",
+                     "sha256":  "b1ede58c8265563fa9162277141aa4176dc84dcd415884d1b8d920a8201efdd4",
                      "packages":  {
                                       "x64":  {
                                                   "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP_1.0.0.0_x64.appx",
-                                                  "sha256":  "710c3385e5545393fb82329af70f004bdb0f84f7c104daa5a6da0d28bdac8f87",
-                                                  "size_bytes":  846017
+                                                  "sha256":  "b1ede58c8265563fa9162277141aa4176dc84dcd415884d1b8d920a8201efdd4",
+                                                  "size_bytes":  852938
                                               },
                                       "arm64":  {
                                                     "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP_1.0.0.0_arm64.appx",
@@ -19,8 +19,8 @@
                                                 },
                                       "arm":  {
                                                   "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP_1.0.0.0_arm.appx",
-                                                  "sha256":  "61e29dd224f979e08e20ace74988d8350af0a1025c7c5009383fbf74834a4447",
-                                                  "size_bytes":  843876
+                                                  "sha256":  "32f56eb83cba5c0fc949f2ba45145b312264a55983bdc97672c30becee597160",
+                                                  "size_bytes":  852490
                                               }
                                   }
                  },
@@ -40,14 +40,14 @@
                         "archive_format":  "hzdata-v2",
                         "package_name":  "Horizon.Engine.26-4-1",
                         "entrypoint":  "horizon_uwp_game_bridge_26_4_1.dll",
-                        "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/Horizon.Engine.26-4-1_x64.appx",
-                        "sha256":  "158885b7a6ede013e4b901d510f4d8fadf3a5073657a7f857b3b9d0b84c0edc7",
-                        "size_bytes":  58941829,
+                        "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP.Engine.26-4-1_x64.appx",
+                        "sha256":  "ec83476bc067616ca1da65bd2301bbcf13537a92cc388a163e99b23a3d1b0bf0",
+                        "size_bytes":  59799786,
                         "packages":  {
                                          "x64":  {
                                                      "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP.Engine.26-4-1_x64.appx",
-                                                     "sha256":  "d56892c0f3c5b0956272864de169b47fc43aa7805cb991eb973bbce5ad9a345d",
-                                                     "size_bytes":  50834557,
+                                                     "sha256":  "ec83476bc067616ca1da65bd2301bbcf13537a92cc388a163e99b23a3d1b0bf0",
+                                                     "size_bytes":  59799786,
                                                      "package_name":  "MCHorizonUWP.Engine.26-4-1"
                                                  },
                                          "arm64":  {
@@ -57,8 +57,8 @@
                                                    },
                                          "arm":  {
                                                      "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP.Engine.26-4-1_arm.appx",
-                                                     "sha256":  "2ed554738a4540945c59c7a729e87147e357a3ea22bcda86d5dd0174cbc390bc",
-                                                     "size_bytes":  45173206,
+                                                     "sha256":  "2fa78857b015ede6d1aad5a7e3e71a7b3a2fe6287d80ca3a1c016a9fe5e85c38",
+                                                     "size_bytes":  52372428,
                                                      "package_name":  "MCHorizonUWP.Engine.26-4-1"
                                                  }
                                      },
@@ -87,14 +87,14 @@
                         "archive_format":  "hzdata-v2",
                         "package_name":  "Horizon.Engine.26-3",
                         "entrypoint":  "horizon_uwp_game_bridge_26_3.dll",
-                        "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/Horizon.Engine.26-3_x64.appx",
-                        "sha256":  "a9e46eefedf3d9584d0891cf98f6679634382baeb2fddffd32c616613703a100",
-                        "size_bytes":  56915214,
+                        "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP.Engine.26-3_x64.appx",
+                        "sha256":  "1e4168aef13169e1bfe3055010e4a2b70d7e7257787a3af98c88f90cb62d692e",
+                        "size_bytes":  57784589,
                         "packages":  {
                                          "x64":  {
                                                      "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP.Engine.26-3_x64.appx",
-                                                     "sha256":  "db674844da8d61aa8f00612ac0eb7da8636b82f61595229ac8cfef751d8b0c29",
-                                                     "size_bytes":  57535261,
+                                                     "sha256":  "1e4168aef13169e1bfe3055010e4a2b70d7e7257787a3af98c88f90cb62d692e",
+                                                     "size_bytes":  57784589,
                                                      "package_name":  "MCHorizonUWP.Engine.26-3"
                                                  },
                                          "arm64":  {
@@ -104,8 +104,8 @@
                                                    },
                                          "arm":  {
                                                      "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP.Engine.26-3_arm.appx",
-                                                     "sha256":  "5ee73e301c06700db4773083ff48e607007e3b6c61199980eb40d399d7d2e307",
-                                                     "size_bytes":  43406295,
+                                                     "sha256":  "1bfb82955bb322951deda40401bb2079d20b180e5fda0cf575f707b6b18e54df",
+                                                     "size_bytes":  50352334,
                                                      "package_name":  "MCHorizonUWP.Engine.26-3"
                                                  }
                                      },

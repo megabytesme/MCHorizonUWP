@@ -699,6 +699,124 @@ inline std::wstring oracle_zip_sha256_for(const std::wstring& mc_ver) {
     return {};
 }
 
+// Downloads real Minecraft title panorama textures (panorama_0..5.png + panorama_overlay.png)
+// from Mojang's asset-index.json CDN (`resources.download.minecraft.net/<h[0..2]>/<h>`),
+// replacing the 1x1 69-byte stubs shipped inside client.jar.
+inline bool download_panorama_from_asset_index(
+    Windows::Web::Http::HttpClient^ http,
+    const std::wstring& ver_dir,
+    std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress = nullptr) {
+    const std::wstring idx_path = ver_dir + L"\\asset-index.json";
+    HANDLE h = CreateFile2(idx_path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (8LL << 20)) {
+        CloseHandle(h);
+        return false;
+    }
+    std::string utf8(static_cast<size_t>(sz.QuadPart), '\0');
+    DWORD rd = 0;
+    const bool ok = ReadFile(h, &utf8[0], static_cast<DWORD>(utf8.size()), &rd, nullptr) && rd == utf8.size();
+    CloseHandle(h);
+    if (!ok) return false;
+
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (wlen <= 0) return false;
+    std::wstring wtext(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), &wtext[0], wlen);
+
+    Windows::Data::Json::JsonObject^ root = nullptr;
+    if (!Windows::Data::Json::JsonObject::TryParse(ref new Platform::String(wtext.c_str()), &root) ||
+        !root || !root->HasKey(L"objects")) {
+        return false;
+    }
+    auto objects = root->GetNamedObject(L"objects");
+    const wchar_t* names[] = {
+        L"panorama_0.png", L"panorama_1.png", L"panorama_2.png",
+        L"panorama_3.png", L"panorama_4.png", L"panorama_5.png",
+        L"panorama_overlay.png",
+    };
+    const std::wstring bg_dir = ver_dir + L"\\assets\\minecraft\\textures\\gui\\title\\background";
+    CreateDirectoryW((ver_dir + L"\\assets").c_str(), nullptr);
+    CreateDirectoryW((ver_dir + L"\\assets\\minecraft").c_str(), nullptr);
+    CreateDirectoryW((ver_dir + L"\\assets\\minecraft\\textures").c_str(), nullptr);
+    CreateDirectoryW((ver_dir + L"\\assets\\minecraft\\textures\\gui").c_str(), nullptr);
+    CreateDirectoryW((ver_dir + L"\\assets\\minecraft\\textures\\gui\\title").c_str(), nullptr);
+    CreateDirectoryW(bg_dir.c_str(), nullptr);
+
+    bool all_ok = true;
+    for (size_t i = 0; i < _countof(names); ++i) {
+        const std::wstring key = std::wstring(L"minecraft/textures/gui/title/background/") + names[i];
+        if (!objects->HasKey(ref new Platform::String(key.c_str()))) continue;
+        auto obj = objects->GetNamedObject(ref new Platform::String(key.c_str()));
+        const std::wstring hash = json_str(obj, L"hash");
+        if (hash.size() < 4) continue;
+        if (on_progress) {
+            on_progress(L"[3/3] Downloading title panorama (" + std::to_wstring(i + 1) + L"/7)...",
+                        i + 1, _countof(names), true);
+        }
+        const std::wstring url = L"https://resources.download.minecraft.net/" + hash.substr(0, 2) + L"/" + hash;
+        try {
+            auto resp = Concurrency::create_task(http->GetBufferAsync(
+                ref new Windows::Foundation::Uri(ref new Platform::String(url.c_str())))).get();
+            if (!resp || resp->Length == 0) { all_ok = false; continue; }
+            Microsoft::WRL::ComPtr<Windows::Storage::Streams::IBufferByteAccess> acc;
+            if (SUCCEEDED(reinterpret_cast<IInspectable*>(resp)->QueryInterface(IID_PPV_ARGS(&acc)))) {
+                byte* ptr = nullptr;
+                if (SUCCEEDED(acc->Buffer(&ptr)) && ptr) {
+                    const std::wstring out_path = bg_dir + L"\\" + names[i];
+                    HANDLE ho = CreateFile2(out_path.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+                    if (ho != INVALID_HANDLE_VALUE) {
+                        DWORD wr = 0;
+                        WriteFile(ho, ptr, resp->Length, &wr, nullptr);
+                        CloseHandle(ho);
+                    } else {
+                        all_ok = false;
+                    }
+                }
+            }
+        } catch (...) {
+            all_ok = false;
+        }
+    }
+    return all_ok;
+}
+
+inline void write_pack_version_marker(const std::wstring& ver_dir) {
+    const std::wstring marker = ver_dir + L"\\horizon-pack-version.txt";
+    HANDLE hm = CreateFile2(marker.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+    if (hm != INVALID_HANDLE_VALUE) {
+        const char v[] = "2\n";
+        DWORD wr = 0;
+        WriteFile(hm, v, 2, &wr, nullptr);
+        CloseHandle(hm);
+    }
+}
+
+// Automatically repairs existing installs whose horizon-data.bin was packed with 1x1 client.jar
+// panorama stubs (before pack-version 2). Safe no-op once horizon-pack-version.txt == "2".
+inline void ensure_panorama_pack_upgraded(const std::wstring& ver_dir) {
+    try {
+        if (!file_exists_w(ver_dir + L"\\registries.json")) return;
+        if (!file_exists_w(ver_dir + L"\\asset-index.json")) return;
+        const std::wstring marker = ver_dir + L"\\horizon-pack-version.txt";
+        HANDLE hm = CreateFile2(marker.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+        if (hm != INVALID_HANDLE_VALUE) {
+            char buf[16] = {};
+            DWORD rd = 0;
+            ReadFile(hm, buf, sizeof(buf) - 1, &rd, nullptr);
+            CloseHandle(hm);
+            if (rd > 0 && buf[0] >= '2') return;
+        }
+        auto http = ref new Windows::Web::Http::HttpClient();
+        if (download_panorama_from_asset_index(http, ver_dir)) {
+            if (horizon_uwp::minizip::build_portable_horizon_data_bin(ver_dir)) {
+                write_pack_version_marker(ver_dir);
+            }
+        }
+    } catch (...) {}
+}
+
 inline void prepare_assets_one_click_async(
     const std::wstring& minecraft_version,
     std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress,
@@ -893,15 +1011,20 @@ inline void prepare_assets_one_click_async(
                     return;
                 }
 
+                // Download real title panorama textures from Mojang asset-index.json (client.jar only has 1x1 stubs)
+                download_panorama_from_asset_index(http, ver_dir, on_progress);
+
                 // Pack portable horizon-data.bin so the engine reads 1 archive instead of ~22,000 loose files
                 on_progress(L"[3/3] Packing Minecraft " + minecraft_version + L" fast data archive...", 0, 0, true);
-                horizon_uwp::minizip::build_portable_horizon_data_bin(
+                if (horizon_uwp::minizip::build_portable_horizon_data_bin(
                     ver_dir,
                     [minecraft_version, on_progress](uint64_t done, uint64_t total) {
                         on_progress(L"[3/3] Packing Minecraft " + minecraft_version + L" archive (" +
                                     std::to_wstring(done) + L"/" + std::to_wstring(total) + L")...",
                                     done, total, true);
-                    });
+                    })) {
+                    write_pack_version_marker(ver_dir);
+                }
 
                 // Final atomic readiness gate: extract registries.json last so partial installs never look ready!
                 if (!horizon_uwp::minizip::extract_zip_filtered(
