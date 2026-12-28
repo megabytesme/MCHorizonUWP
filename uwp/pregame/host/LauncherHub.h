@@ -30,7 +30,7 @@ namespace horizon_uwp::hub {
 
 constexpr const wchar_t* kReleasesUrl =
     L"https://raw.githubusercontent.com/megabytesme/MCHorizonUWP/master/catalog/releases-v1.json";
-constexpr const wchar_t* kLauncherVersion = L"0.4.0";
+constexpr const wchar_t* kLauncherVersion = L"1.0.0";
 constexpr const wchar_t* kMojangManifestUrl =
     L"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 constexpr const wchar_t* kHorizonModsApiUrl =
@@ -352,69 +352,107 @@ inline void show_xbox_supporting_package_dialog(
 
 inline void download_and_install_engine_async(
     const CatalogEngineEntry& entry,
-    std::function<void(std::wstring)> on_status) {
+    std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress) {
     if (entry.download_url.empty()) {
-        on_status(L"No download URL configured for Minecraft " + entry.id + L".");
+        on_progress(L"No download URL configured for Minecraft " + entry.id + L".", 0, 0, false);
         return;
     }
-    on_status(L"Downloading " + entry.display_name + L" package...");
+    on_progress(L"Downloading " + entry.display_name + L" package...", 0, 0, true);
     auto url = ref new Windows::Foundation::Uri(ref new Platform::String(entry.download_url.c_str()));
     std::wstring clean_id = entry.id;
     for (wchar_t& ch : clean_id) { if (ch == L'.') ch = L'-'; }
     const std::wstring filename = L"Horizon.Engine." + clean_id + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
     const std::wstring expected_sha = entry.sha256;
+    const std::wstring display_name = entry.display_name;
 
     auto http = ref new Windows::Web::Http::HttpClient();
-    Concurrency::create_task(http->GetBufferAsync(url)).then(
-        [filename, expected_sha, on_status](Concurrency::task<Windows::Storage::Streams::IBuffer^> t) {
+    Concurrency::create_task(http->GetAsync(url, Windows::Web::Http::HttpCompletionOption::ResponseHeadersRead)).then(
+        [http, filename, expected_sha, display_name, on_progress](Concurrency::task<Windows::Web::Http::HttpResponseMessage^> rt) {
             try {
-                auto buf = t.get();
-                auto provider = Windows::Security::Cryptography::Core::HashAlgorithmProvider::OpenAlgorithm(
-                    Windows::Security::Cryptography::Core::HashAlgorithmNames::Sha256);
-                auto actual_sha = to_lower_hex(provider->HashData(buf));
-                if (!expected_sha.empty() && actual_sha != expected_sha) {
-                    on_status(L"SHA-256 verification failed for " + filename);
+                auto resp = rt.get();
+                resp->EnsureSuccessStatusCode();
+                uint64_t total_len = 0;
+                if (resp->Content && resp->Content->Headers && resp->Content->Headers->ContentLength) {
+                    total_len = resp->Content->Headers->ContentLength->Value;
+                }
+                auto stream = Concurrency::create_task(resp->Content->ReadAsInputStreamAsync()).get();
+                auto temp = Windows::Storage::ApplicationData::Current->TemporaryFolder;
+                const std::wstring dest_path = std::wstring(temp->Path->Data()) + L"\\" + filename;
+                HANDLE hfile = CreateFile2(dest_path.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+                if (hfile == INVALID_HANDLE_VALUE) {
+                    on_progress(L"Could not create temporary file for " + filename, 0, 0, false);
                     return;
                 }
-                auto temp = Windows::Storage::ApplicationData::Current->TemporaryFolder;
-                Concurrency::create_task(temp->CreateFileAsync(
-                    ref new Platform::String(filename.c_str()),
-                    Windows::Storage::CreationCollisionOption::ReplaceExisting))
-                    .then([buf, filename, on_status](Windows::Storage::StorageFile^ file) {
-                        return Concurrency::create_task(Windows::Storage::FileIO::WriteBufferAsync(file, buf))
-                            .then([file, filename, on_status]() {
-                                on_status(L"Opening Windows App Installer for " + filename + L"...");
-                                return Concurrency::create_task(Windows::System::Launcher::LaunchFileAsync(file));
-                            });
-                    }).then([on_status](Concurrency::task<bool> launched) {
+                auto hasher = Windows::Security::Cryptography::Core::HashAlgorithmProvider::OpenAlgorithm(
+                    Windows::Security::Cryptography::Core::HashAlgorithmNames::Sha256)->CreateHash();
+                auto chunk_buf = ref new Windows::Storage::Streams::Buffer(65536);
+                uint64_t received = 0;
+                uint64_t last_report = 0;
+                while (true) {
+                    auto read_buf = Concurrency::create_task(stream->ReadAsync(
+                        chunk_buf, 65536, Windows::Storage::Streams::InputStreamOptions::Partial)).get();
+                    if (read_buf->Length == 0) break;
+                    hasher->Append(read_buf);
+                    Microsoft::WRL::ComPtr<Windows::Storage::Streams::IBufferByteAccess> access;
+                    if (SUCCEEDED(reinterpret_cast<IInspectable*>(read_buf)->QueryInterface(IID_PPV_ARGS(&access)))) {
+                        byte* ptr = nullptr;
+                        if (SUCCEEDED(access->Buffer(&ptr)) && ptr) {
+                            DWORD written = 0;
+                            WriteFile(hfile, ptr, read_buf->Length, &written, nullptr);
+                            received += written;
+                        }
+                    }
+                    if (received - last_report >= 262144 || (total_len > 0 && received >= total_len)) {
+                        last_report = received;
+                        std::wstring msg = L"Downloading " + display_name + L": " +
+                            std::to_wstring(received / (1024 * 1024)) + L" MB";
+                        if (total_len > 0) {
+                            uint64_t pct = (received * 100) / total_len;
+                            if (pct > 100) pct = 100;
+                            msg += L" / " + std::to_wstring(total_len / (1024 * 1024)) + L" MB (" + std::to_wstring(pct) + L"%)";
+                        }
+                        on_progress(msg, received, total_len, true);
+                    }
+                }
+                CloseHandle(hfile);
+                auto actual_sha = to_lower_hex(hasher->GetValueAndReset());
+                if (!expected_sha.empty() && actual_sha != expected_sha) {
+                    on_progress(L"SHA-256 verification failed for " + filename, 0, 0, false);
+                    return;
+                }
+                on_progress(L"Opening Windows App Installer for " + filename + L"...", total_len, total_len, false);
+                Concurrency::create_task(temp->GetFileAsync(ref new Platform::String(filename.c_str())))
+                    .then([on_progress](Windows::Storage::StorageFile^ file) {
+                        return Concurrency::create_task(Windows::System::Launcher::LaunchFileAsync(file));
+                    }).then([on_progress](Concurrency::task<bool> launched) {
                         try {
                             if (!launched.get()) {
-                                on_status(L"Could not launch App Installer. Sideload the downloaded .appx manually.");
+                                on_progress(L"Could not launch App Installer. Sideload the downloaded .appx manually.", 0, 0, false);
                             }
                         } catch (...) {
-                            on_status(L"Could not launch App Installer.");
+                            on_progress(L"Could not launch App Installer.", 0, 0, false);
                         }
                     });
             } catch (Platform::Exception^ ex) {
-                on_status(L"Engine download failed: " + std::wstring(ex->Message->Data()));
+                on_progress(L"Engine download failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
             }
         });
 }
 
 inline void prepare_assets_streaming_async(
     const std::wstring& minecraft_version,
-    std::function<void(std::wstring)> on_status,
+    std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress,
     std::function<void(bool)> on_done) {
-    on_status(L"Fetching Mojang manifest for Minecraft " + minecraft_version + L"...");
+    on_progress(L"Fetching Mojang manifest for Minecraft " + minecraft_version + L"...", 0, 0, true);
     auto http = ref new Windows::Web::Http::HttpClient();
     auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(kMojangManifestUrl));
     Concurrency::create_task(http->GetStringAsync(uri)).then(
-        [http, minecraft_version, on_status, on_done](Concurrency::task<Platform::String^> t) {
+        [http, minecraft_version, on_progress, on_done](Concurrency::task<Platform::String^> t) {
             try {
                 auto text = t.get();
                 Windows::Data::Json::JsonObject^ root = nullptr;
                 if (!Windows::Data::Json::JsonObject::TryParse(text, &root) || !root || !root->HasKey(L"versions")) {
-                    on_status(L"Invalid Mojang version manifest.");
+                    on_progress(L"Invalid Mojang version manifest.", 0, 0, false);
                     on_done(false);
                     return;
                 }
@@ -428,32 +466,33 @@ inline void prepare_assets_streaming_async(
                     }
                 }
                 if (ver_url.empty()) {
-                    on_status(L"Minecraft " + minecraft_version + L" not found in Mojang manifest.");
+                    on_progress(L"Minecraft " + minecraft_version + L" not found in Mojang manifest.", 0, 0, false);
                     on_done(false);
                     return;
                 }
-                on_status(L"Downloading " + minecraft_version + L" metadata...");
+                on_progress(L"Downloading " + minecraft_version + L" metadata...", 0, 0, true);
                 Concurrency::create_task(http->GetStringAsync(ref new Windows::Foundation::Uri(ref new Platform::String(ver_url.c_str()))))
-                    .then([http, minecraft_version, on_status, on_done](Concurrency::task<Platform::String^> vt) {
+                    .then([http, minecraft_version, on_progress, on_done](Concurrency::task<Platform::String^> vt) {
                         try {
                             auto vtext = vt.get();
                             Windows::Data::Json::JsonObject^ vobj = nullptr;
                             if (!Windows::Data::Json::JsonObject::TryParse(vtext, &vobj) || !vobj || !vobj->HasKey(L"downloads")) {
-                                on_status(L"Invalid version metadata.");
+                                on_progress(L"Invalid version metadata.", 0, 0, false);
                                 on_done(false);
                                 return;
                             }
                             auto client = vobj->GetNamedObject(L"downloads")->GetNamedObject(L"client");
                             const std::wstring client_url = json_str(client, L"url");
                             const std::wstring client_sha1 = json_str(client, L"sha1");
+                            const uint64_t expected_size = static_cast<uint64_t>(json_i32(client, L"size", 0));
                             if (client_url.empty()) {
-                                on_status(L"Missing client.jar URL.");
+                                on_progress(L"Missing client.jar URL.", 0, 0, false);
                                 on_done(false);
                                 return;
                             }
-                            on_status(L"Streaming client.jar from Mojang CDN...");
+                            on_progress(L"Streaming client.jar from Mojang CDN...", 0, expected_size, true);
                             Concurrency::create_task(http->GetInputStreamAsync(ref new Windows::Foundation::Uri(ref new Platform::String(client_url.c_str()))))
-                                .then([minecraft_version, client_sha1, on_status, on_done](Concurrency::task<Windows::Storage::Streams::IInputStream^> st) {
+                                .then([minecraft_version, client_sha1, expected_size, on_progress, on_done](Concurrency::task<Windows::Storage::Streams::IInputStream^> st) {
                                     try {
                                         auto stream = st.get();
                                         const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
@@ -468,12 +507,13 @@ inline void prepare_assets_streaming_async(
                                             Windows::Security::Cryptography::Core::HashAlgorithmNames::Sha256)->CreateHash();
                                         HANDLE hfile = CreateFile2(jar_path.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
                                         if (hfile == INVALID_HANDLE_VALUE) {
-                                            on_status(L"Could not create client.jar in LocalState.");
+                                            on_progress(L"Could not create client.jar in LocalState.", 0, 0, false);
                                             on_done(false);
                                             return;
                                         }
                                         auto chunk_buf = ref new Windows::Storage::Streams::Buffer(65536);
                                         uint64_t total_bytes = 0;
+                                        uint64_t last_report = 0;
                                         while (true) {
                                             auto read_buf = Concurrency::create_task(stream->ReadAsync(
                                                 chunk_buf, 65536, Windows::Storage::Streams::InputStreamOptions::Partial)).get();
@@ -487,6 +527,17 @@ inline void prepare_assets_streaming_async(
                                                     WriteFile(hfile, ptr, read_buf->Length, &written, nullptr);
                                                     total_bytes += written;
                                                 }
+                                            }
+                                            if (total_bytes - last_report >= 262144 || (expected_size > 0 && total_bytes >= expected_size)) {
+                                                last_report = total_bytes;
+                                                std::wstring msg = L"Downloading Minecraft " + minecraft_version + L" assets: " +
+                                                    std::to_wstring(total_bytes / (1024 * 1024)) + L" MB";
+                                                if (expected_size > 0) {
+                                                    uint64_t pct = (total_bytes * 100) / expected_size;
+                                                    if (pct > 100) pct = 100;
+                                                    msg += L" / " + std::to_wstring(expected_size / (1024 * 1024)) + L" MB (" + std::to_wstring(pct) + L"%)";
+                                                }
+                                                on_progress(msg, total_bytes, expected_size, true);
                                             }
                                         }
                                         CloseHandle(hfile);
@@ -510,21 +561,21 @@ inline void prepare_assets_streaming_async(
                                             CloseHandle(hm);
                                         }
 
-                                        on_status(L"Assets prepared for Minecraft " + minecraft_version + L" (" +
-                                                  std::to_wstring(total_bytes / (1024 * 1024)) + L" MB streamed).");
+                                        on_progress(L"Assets prepared for Minecraft " + minecraft_version + L" (" +
+                                                  std::to_wstring(total_bytes / (1024 * 1024)) + L" MB streamed).", total_bytes, total_bytes, false);
                                         on_done(true);
                                     } catch (Platform::Exception^ ex) {
-                                        on_status(L"Asset streaming failed: " + std::wstring(ex->Message->Data()));
+                                        on_progress(L"Asset streaming failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
                                         on_done(false);
                                     }
                                 });
                         } catch (Platform::Exception^ ex) {
-                            on_status(L"Version metadata failed: " + std::wstring(ex->Message->Data()));
+                            on_progress(L"Version metadata failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
                             on_done(false);
                         }
                     });
             } catch (Platform::Exception^ ex) {
-                on_status(L"Mojang manifest fetch failed: " + std::wstring(ex->Message->Data()));
+                on_progress(L"Mojang manifest fetch failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
                 on_done(false);
             }
         });
@@ -558,7 +609,7 @@ inline void fetch_compatible_mods_async(
     const horizon_uwp::bridge::EngineCapabilities& caps,
     std::function<void(std::vector<CatalogModEntry>)> on_done) {
     auto http = ref new Windows::Web::Http::HttpClient();
-    http->DefaultRequestHeaders->UserAgent->TryParseAdd(L"MCHorizonUWP/0.4.0");
+    http->DefaultRequestHeaders->UserAgent->TryParseAdd(L"MCHorizonUWP/1.0.0");
     auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(kHorizonModsApiUrl));
     Concurrency::create_task(http->GetStringAsync(uri)).then(
         [http, engine_id, horizon_commit, caps, on_done](Concurrency::task<Platform::String^> t) {

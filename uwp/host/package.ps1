@@ -212,7 +212,7 @@ $licenseFiles = @{
 foreach ($name in $licenseFiles.Keys) {
     $source = Join-Path $repositoryRoot $licenseFiles[$name]
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
-        if ($ShellOnly -and $name -ne 'BearSSL.txt') { continue }
+        if (($ShellOnly -or $Engines) -and $name -ne 'BearSSL.txt') { continue }
         throw "Missing license: $source"
     }
     Copy-Item -LiteralPath $source -Destination (Join-Path $licenseStage $name) -Force

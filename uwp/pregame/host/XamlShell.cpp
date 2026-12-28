@@ -695,6 +695,11 @@ bool hub_catalog_fetched = false;
 std::vector<horizon_uwp::hub::CatalogModEntry> hub_mods;
 bool hub_mods_loaded = false;
 std::wstring hub_status_banner;
+bool hub_progress_active = false;
+uint64_t hub_progress_received = 0;
+uint64_t hub_progress_total = 0;
+TextBlock^ hub_status_text_block;
+ProgressBar^ hub_progress_bar;
 #endif
 bool has_winui = false;
 std::atomic<bool> update_checks_enabled{true};
@@ -1052,7 +1057,65 @@ std::wstring decode_utf8(const uint8_t* bytes, size_t length) {
     return value ? std::wstring(value->Data(), value->Length()) : std::wstring();
 }
 
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+void show_shell_only_account_dialog() {
+    auto dialog = ref new ContentDialog();
+    dialog->Title = L"Account";
+    auto stack = ref new StackPanel();
+    auto info = ref new TextBlock();
+    info->TextWrapping = TextWrapping::Wrap;
+    info->Margin = Thickness(0, 0, 0, 12);
+    if (horizon_uwp::bridge::discover_engines().empty()) {
+        info->Text = L"Install a Minecraft engine package first to sign in with a Microsoft account. You can also set an offline player name below.";
+    } else {
+        info->Text = L"Restart Horizon or select Play to activate Microsoft sign-in for the installed engine, or set an offline player name below.";
+    }
+    stack->Children->Append(info);
+    auto box = ref new TextBox();
+    box->Header = L"Offline Player Name";
+    box->PlaceholderText = L"Steve";
+    if (profile_kind == 2 && profile && profile->Length() > 0) box->Text = profile;
+    stack->Children->Append(box);
+    dialog->Content = stack;
+    dialog->PrimaryButtonText = L"Save Offline Name";
+    dialog->CloseButtonText = L"Close";
+    dialog->DefaultButton = ContentDialogButton::Primary;
+    Concurrency::create_task(dialog->ShowAsync()).then([box](Concurrency::task<ContentDialogResult> t) {
+        try {
+            if (t.get() == ContentDialogResult::Primary && box->Text && box->Text->Length() > 0) {
+                std::wstring name = box->Text->Data();
+                if (!name.empty() && name.size() <= 32) {
+                    const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
+                    const std::wstring gdir = local + L"\\game";
+                    CreateDirectoryW(gdir.c_str(), nullptr);
+                    const std::wstring pfile = gdir + L"\\horizon-player.txt";
+                    HANDLE h = CreateFile2(pfile.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+                    if (h != INVALID_HANDLE_VALUE) {
+                        std::string utf8;
+                        for (wchar_t ch : name) { if (ch < 128) utf8.push_back(static_cast<char>(ch)); }
+                        utf8.push_back('\n');
+                        DWORD wr = 0;
+                        WriteFile(h, utf8.data(), static_cast<DWORD>(utf8.size()), &wr, nullptr);
+                        CloseHandle(h);
+                    }
+                    profile = ref new Platform::String(name.c_str());
+                    profile_kind = 2;
+                    update_profile_navigation();
+                    refresh();
+                }
+            }
+        } catch (...) {}
+    });
+}
+#endif
+
 void choose(int value, unsigned generation) {
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+    if (value == 2 && !horizon_uwp::bridge::is_engine_loaded()) {
+        show_shell_only_account_dialog();
+        return;
+    }
+#endif
     std::lock_guard<std::mutex> guard(prompt_choice_mutex);
     if (generation != prompt_generation.load()) {
         horizon_uwp_trace_shell_event("ignored stale start or account selection");
@@ -3736,9 +3799,30 @@ void refresh() {
                 }));
             });
         }
-        if (!hub_status_banner.empty()) {
+        hub_status_text_block = nullptr;
+        hub_progress_bar = nullptr;
+        if (!hub_status_banner.empty() || hub_progress_active) {
             auto hub_card = ref new StackPanel();
-            hub_card->Children->Append(text(ref new Platform::String(hub_status_banner.c_str()), 14));
+            auto status_tb = text(ref new Platform::String(hub_status_banner.c_str()), 14);
+            hub_status_text_block = status_tb;
+            hub_card->Children->Append(status_tb);
+            if (hub_progress_active) {
+                auto pb = ref new ProgressBar();
+                pb->Minimum = 0.0;
+                pb->Maximum = 100.0;
+                pb->Height = 8.0;
+                pb->Margin = Thickness(0, 4, 0, 4);
+                if (hub_progress_total > 0) {
+                    pb->IsIndeterminate = false;
+                    double pct = (static_cast<double>(hub_progress_received) * 100.0) / static_cast<double>(hub_progress_total);
+                    if (pct > 100.0) pct = 100.0;
+                    pb->Value = pct;
+                } else {
+                    pb->IsIndeterminate = true;
+                }
+                hub_progress_bar = pb;
+                hub_card->Children->Append(pb);
+            }
             panel->Children->Append(card(hub_card));
         }
 #endif
@@ -3858,11 +3942,29 @@ void refresh() {
                             dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
                         });
                     } else {
-                        horizon_uwp::hub::download_and_install_engine_async(catalog_copy, [](std::wstring status) {
+                        horizon_uwp::hub::download_and_install_engine_async(catalog_copy, [](std::wstring status, uint64_t received, uint64_t total, bool active) {
                             if (!dispatcher) return;
-                            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status]() {
+                            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status, received, total, active]() {
+                                const bool was_active = hub_progress_active;
                                 hub_status_banner = status;
-                                refresh();
+                                hub_progress_active = active;
+                                hub_progress_received = received;
+                                hub_progress_total = total;
+                                if (was_active == active && hub_status_text_block && (!active || hub_progress_bar)) {
+                                    hub_status_text_block->Text = ref new Platform::String(status.c_str());
+                                    if (hub_progress_bar) {
+                                        if (total > 0) {
+                                            hub_progress_bar->IsIndeterminate = false;
+                                            double pct = (static_cast<double>(received) * 100.0) / static_cast<double>(total);
+                                            if (pct > 100.0) pct = 100.0;
+                                            hub_progress_bar->Value = pct;
+                                        } else {
+                                            hub_progress_bar->IsIndeterminate = true;
+                                        }
+                                    }
+                                } else {
+                                    refresh();
+                                }
                             }));
                         });
                     }
@@ -3875,11 +3977,29 @@ void refresh() {
                 start->Click += ref new RoutedEventHandler([mc_ver](Platform::Object^, RoutedEventArgs^) {
                     horizon_uwp::hub::prepare_assets_streaming_async(
                         mc_ver,
-                        [](std::wstring status) {
+                        [](std::wstring status, uint64_t received, uint64_t total, bool active) {
                             if (!dispatcher) return;
-                            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status]() {
+                            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status, received, total, active]() {
+                                const bool was_active = hub_progress_active;
                                 hub_status_banner = status;
-                                refresh();
+                                hub_progress_active = active;
+                                hub_progress_received = received;
+                                hub_progress_total = total;
+                                if (was_active == active && hub_status_text_block && (!active || hub_progress_bar)) {
+                                    hub_status_text_block->Text = ref new Platform::String(status.c_str());
+                                    if (hub_progress_bar) {
+                                        if (total > 0) {
+                                            hub_progress_bar->IsIndeterminate = false;
+                                            double pct = (static_cast<double>(received) * 100.0) / static_cast<double>(total);
+                                            if (pct > 100.0) pct = 100.0;
+                                            hub_progress_bar->Value = pct;
+                                        } else {
+                                            hub_progress_bar->IsIndeterminate = true;
+                                        }
+                                    }
+                                } else {
+                                    refresh();
+                                }
                             }));
                         },
                         [](bool) {
