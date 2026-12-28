@@ -1,0 +1,666 @@
+#pragma once
+// Self-sufficient UWP Launcher Hub services (Gates P2, P4, P5):
+// - Startup releases-v1.json update checker & Optional Package HTTPS downloader
+// - Windows.Xbox Supporting-Package modal dialog with live Refresh Engines
+// - Streaming Mojang CDN -> HZDATA v2 (horizon-data.bin) asset preparer (<= 64 MiB RAM)
+// - In-launcher horizon-mods catalog browser filtered by horizon_commit & capabilities
+
+#include "../../host/BridgeLoader.h"
+#include <windows.h>
+#include <ppltasks.h>
+#include <robuffer.h>
+#include <wrl/client.h>
+#include <windows.data.json.h>
+#include <windows.security.cryptography.h>
+#include <windows.security.cryptography.core.h>
+#include <windows.storage.h>
+#include <windows.storage.streams.h>
+#include <windows.system.h>
+#include <windows.ui.xaml.controls.h>
+#include <windows.web.http.h>
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace horizon_uwp::hub {
+
+constexpr const wchar_t* kReleasesUrl =
+    L"https://raw.githubusercontent.com/megabytesme/MCHorizonUWP/master/catalog/releases-v1.json";
+constexpr const wchar_t* kLauncherVersion = L"0.4.0";
+constexpr const wchar_t* kMojangManifestUrl =
+    L"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+constexpr const wchar_t* kHorizonModsApiUrl =
+    L"https://api.github.com/repos/horizon-rust/horizon-mods/contents/mods";
+constexpr const wchar_t* kHorizonModsRawBase =
+    L"https://raw.githubusercontent.com/horizon-rust/horizon-mods/main/mods/";
+
+struct CatalogEngineEntry {
+    std::wstring id;
+    std::wstring display_name;
+    std::wstring channel = L"latest";
+    bool is_default = false;
+    std::wstring minecraft_version;
+    int32_t protocol_version = 0;
+    int32_t data_version = 0;
+    std::wstring horizon_commit;
+    uint32_t launcher_abi_min = horizon_uwp::bridge::LAUNCHER_ABI;
+    uint32_t launcher_abi_max = horizon_uwp::bridge::LAUNCHER_ABI;
+    std::wstring package_name;
+    std::wstring download_url;
+    std::wstring sha256;
+    horizon_uwp::bridge::EngineCapabilities capabilities;
+
+    bool abi_compatible() const {
+        return launcher_abi_min <= horizon_uwp::bridge::LAUNCHER_ABI &&
+               horizon_uwp::bridge::LAUNCHER_ABI <= launcher_abi_max;
+    }
+};
+
+struct LauncherReleaseInfo {
+    std::wstring version = kLauncherVersion;
+    uint32_t abi_version = horizon_uwp::bridge::LAUNCHER_ABI;
+    std::wstring download_url;
+    std::wstring sha256;
+};
+
+struct ReleasesCatalog {
+    LauncherReleaseInfo launcher;
+    std::vector<CatalogEngineEntry> engines;
+    bool from_network = false;
+};
+
+struct CatalogModEntry {
+    std::wstring id;
+    std::wstring name;
+    std::wstring version;
+    std::wstring kind;
+    std::wstring download_url;
+    std::wstring sha256;
+    bool installed = false;
+};
+
+inline bool file_exists_w(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) != 0 &&
+           (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+inline std::wstring json_str(Windows::Data::Json::JsonObject^ obj, const wchar_t* key, const std::wstring& def = L"") {
+    auto k = ref new Platform::String(key);
+    if (!obj || !obj->HasKey(k)) return def;
+    auto v = obj->GetNamedValue(k);
+    return (v && v->ValueType == Windows::Data::Json::JsonValueType::String) ? std::wstring(v->GetString()->Data()) : def;
+}
+
+inline int32_t json_i32(Windows::Data::Json::JsonObject^ obj, const wchar_t* key, int32_t def = 0) {
+    auto k = ref new Platform::String(key);
+    if (!obj || !obj->HasKey(k)) return def;
+    auto v = obj->GetNamedValue(k);
+    return (v && v->ValueType == Windows::Data::Json::JsonValueType::Number) ? static_cast<int32_t>(v->GetNumber()) : def;
+}
+
+inline bool json_bool(Windows::Data::Json::JsonObject^ obj, const wchar_t* key, bool def = false) {
+    auto k = ref new Platform::String(key);
+    if (!obj || !obj->HasKey(k)) return def;
+    auto v = obj->GetNamedValue(k);
+    return (v && v->ValueType == Windows::Data::Json::JsonValueType::Boolean) ? v->GetBoolean() : def;
+}
+
+inline ReleasesCatalog builtin_default_catalog() {
+    ReleasesCatalog cat{};
+    const std::wstring arch = horizon_uwp::bridge::current_architecture();
+    const bool desktop_arch = (arch == L"x64" || arch == L"arm64");
+
+    CatalogEngineEntry e2641{};
+    e2641.id = L"26.4.1";
+    e2641.display_name = L"Minecraft 26.4.1";
+    e2641.channel = L"latest";
+    e2641.is_default = true;
+    e2641.minecraft_version = L"26.4.1";
+    e2641.protocol_version = 779;
+    e2641.data_version = 5141;
+    e2641.horizon_commit = L"02ad9d395e";
+    e2641.package_name = L"Horizon.Engine.26-4-1";
+    e2641.download_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.4.1/Horizon.Engine.26-4-1_" + arch + L".appx";
+    e2641.capabilities.content_mods = true;
+    e2641.capabilities.wasm_mods = desktop_arch;
+    e2641.capabilities.shader_packs = desktop_arch;
+    cat.engines.push_back(std::move(e2641));
+
+    CatalogEngineEntry e263{};
+    e263.id = L"26.3";
+    e263.display_name = L"Minecraft 26.3 (Mod Ecosystem)";
+    e263.channel = L"legacy-mods";
+    e263.is_default = false;
+    e263.minecraft_version = L"26.3";
+    e263.protocol_version = 777;
+    e263.data_version = 5023;
+    e263.horizon_commit = L"c666da0ce8";
+    e263.package_name = L"Horizon.Engine.26-3";
+    e263.download_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.3/Horizon.Engine.26-3_" + arch + L".appx";
+    e263.capabilities.content_mods = true;
+    e263.capabilities.wasm_mods = desktop_arch;
+    e263.capabilities.shader_packs = desktop_arch;
+    cat.engines.push_back(std::move(e263));
+
+    return cat;
+}
+
+inline bool parse_releases_catalog_json(Platform::String^ raw, ReleasesCatalog& out) {
+    Windows::Data::Json::JsonObject^ root = nullptr;
+    if (!Windows::Data::Json::JsonObject::TryParse(raw, &root) || !root) return false;
+    if (json_i32(root, L"schema_version", 0) != 1) return false;
+
+    const std::wstring arch = horizon_uwp::bridge::current_architecture();
+    if (root->HasKey(L"launcher") && root->GetNamedValue(L"launcher")->ValueType == Windows::Data::Json::JsonValueType::Object) {
+        auto lobj = root->GetNamedObject(L"launcher");
+        out.launcher.version = json_str(lobj, L"version", kLauncherVersion);
+        out.launcher.abi_version = static_cast<uint32_t>(json_i32(lobj, L"abi_version", 1));
+        out.launcher.download_url = json_str(lobj, L"download_url");
+        out.launcher.sha256 = json_str(lobj, L"sha256");
+        if (lobj->HasKey(L"packages") && lobj->GetNamedValue(L"packages")->ValueType == Windows::Data::Json::JsonValueType::Object) {
+            auto pkgs = lobj->GetNamedObject(L"packages");
+            auto arch_key = ref new Platform::String(arch.c_str());
+            if (pkgs->HasKey(arch_key) && pkgs->GetNamedValue(arch_key)->ValueType == Windows::Data::Json::JsonValueType::Object) {
+                auto p = pkgs->GetNamedObject(arch_key);
+                auto url = json_str(p, L"download_url");
+                if (!url.empty()) out.launcher.download_url = url;
+                auto sha = json_str(p, L"sha256");
+                if (!sha.empty()) out.launcher.sha256 = sha;
+            }
+        }
+    }
+
+    out.engines.clear();
+    if (root->HasKey(L"engines") && root->GetNamedValue(L"engines")->ValueType == Windows::Data::Json::JsonValueType::Array) {
+        auto arr = root->GetNamedArray(L"engines");
+        for (unsigned i = 0; i < arr->Size; ++i) {
+            if (arr->GetAt(i)->ValueType != Windows::Data::Json::JsonValueType::Object) continue;
+            auto eobj = arr->GetObjectAt(i);
+            CatalogEngineEntry e{};
+            e.id = json_str(eobj, L"id");
+            if (e.id.empty()) continue;
+            e.display_name = json_str(eobj, L"display_name", L"Minecraft " + e.id);
+            e.channel = json_str(eobj, L"channel", L"latest");
+            e.is_default = json_bool(eobj, L"default", false);
+            e.minecraft_version = json_str(eobj, L"minecraft_version", e.id);
+            e.protocol_version = json_i32(eobj, L"protocol_version", 0);
+            e.data_version = json_i32(eobj, L"data_version", 0);
+            e.horizon_commit = json_str(eobj, L"horizon_commit");
+            e.launcher_abi_min = static_cast<uint32_t>(json_i32(eobj, L"launcher_abi_min", 1));
+            e.launcher_abi_max = static_cast<uint32_t>(json_i32(eobj, L"launcher_abi_max", 1));
+            e.package_name = json_str(eobj, L"package_name");
+            e.download_url = json_str(eobj, L"download_url");
+            e.sha256 = json_str(eobj, L"sha256");
+            if (eobj->HasKey(L"packages") && eobj->GetNamedValue(L"packages")->ValueType == Windows::Data::Json::JsonValueType::Object) {
+                auto pkgs = eobj->GetNamedObject(L"packages");
+                auto arch_key = ref new Platform::String(arch.c_str());
+                if (pkgs->HasKey(arch_key) && pkgs->GetNamedValue(arch_key)->ValueType == Windows::Data::Json::JsonValueType::Object) {
+                    auto p = pkgs->GetNamedObject(arch_key);
+                    auto url = json_str(p, L"download_url");
+                    if (!url.empty()) e.download_url = url;
+                    auto sha = json_str(p, L"sha256");
+                    if (!sha.empty()) e.sha256 = sha;
+                }
+            }
+            if (eobj->HasKey(L"capabilities") && eobj->GetNamedValue(L"capabilities")->ValueType == Windows::Data::Json::JsonValueType::Object) {
+                auto caps = eobj->GetNamedObject(L"capabilities");
+                e.capabilities.content_mods = json_bool(caps, L"content_mods", true);
+                e.capabilities.wasm_mods = json_bool(caps, L"wasm_mods", false);
+                e.capabilities.shader_packs = json_bool(caps, L"shader_packs", true);
+            }
+            out.engines.push_back(std::move(e));
+        }
+    }
+    return !out.engines.empty();
+}
+
+inline bool has_prepared_assets_for(const std::wstring& minecraft_version) {
+    try {
+        const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
+        const std::wstring ver_dir = local + L"\\resources\\" + minecraft_version;
+        if (file_exists_w(ver_dir + L"\\horizon-data.bin") || file_exists_w(ver_dir + L"\\horizon-resources.json")) {
+            return true;
+        }
+        if (const auto* info = horizon_uwp::bridge::find_installed_engine(minecraft_version)) {
+            if (!info->resources_dir.empty()) return true;
+        }
+        if (file_exists_w(local + L"\\resources\\horizon-data.bin") || file_exists_w(local + L"\\resources\\horizon-resources.json")) {
+            return true;
+        }
+        auto pkg = Windows::ApplicationModel::Package::Current;
+        auto pub = pkg->Id->Publisher;
+        auto deps = pkg->Dependencies;
+        std::wstring ver_dash = minecraft_version;
+        for (wchar_t& ch : ver_dash) { if (ch == L'.') ch = L'-'; }
+        for (unsigned i = 0; i < deps->Size; ++i) {
+            auto dep = deps->GetAt(i);
+            if (dep->Id->Publisher != pub) continue;
+            std::wstring name = dep->Id->Name->Data();
+            if (name.find(L"Horizon.Asset.") == 0) {
+                const std::wstring dep_root = dep->InstalledLocation->Path->Data();
+                if (file_exists_w(dep_root + L"\\horizon-resources.json") || file_exists_w(dep_root + L"\\horizon-data.bin")) {
+                    if (name.find(ver_dash) != std::wstring::npos || name.find(minecraft_version) != std::wstring::npos) {
+                        return true;
+                    }
+                }
+            }
+        }
+    } catch (...) {}
+    return false;
+}
+
+inline std::wstring to_lower_hex(Windows::Storage::Streams::IBuffer^ buf) {
+    auto hex = Windows::Security::Cryptography::CryptographicBuffer::EncodeToHexString(buf);
+    std::wstring out = hex->Data();
+    for (wchar_t& ch : out) {
+        if (ch >= L'A' && ch <= L'F') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    }
+    return out;
+}
+
+inline void fetch_releases_catalog_async(std::function<void(ReleasesCatalog)> on_done) {
+    auto http = ref new Windows::Web::Http::HttpClient();
+    auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(kReleasesUrl));
+    Concurrency::create_task(http->GetStringAsync(uri)).then([on_done](Concurrency::task<Platform::String^> t) {
+        ReleasesCatalog cat = builtin_default_catalog();
+        try {
+            auto body = t.get();
+            ReleasesCatalog parsed{};
+            if (parse_releases_catalog_json(body, parsed)) {
+                parsed.from_network = true;
+                cat = std::move(parsed);
+                // Cache locally for offline fallback
+                try {
+                    auto folder = Windows::Storage::ApplicationData::Current->LocalFolder;
+                    Concurrency::create_task(folder->CreateFileAsync(
+                        L"releases-v1.json", Windows::Storage::CreationCollisionOption::ReplaceExisting))
+                        .then([body](Windows::Storage::StorageFile^ f) {
+                            return Windows::Storage::FileIO::WriteTextAsync(f, body);
+                        });
+                } catch (...) {}
+            }
+        } catch (...) {
+            // Graceful offline fallback to cached releases-v1.json or built-in defaults
+            try {
+                const std::wstring cache_path =
+                    std::wstring(Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data()) + L"\\releases-v1.json";
+                if (file_exists_w(cache_path)) {
+                    HANDLE h = CreateFile2(cache_path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+                    if (h != INVALID_HANDLE_VALUE) {
+                        LARGE_INTEGER sz{};
+                        if (GetFileSizeEx(h, &sz) && sz.QuadPart > 0 && sz.QuadPart < 256 * 1024) {
+                            std::string bytes(static_cast<size_t>(sz.QuadPart), '\0');
+                            DWORD rd = 0;
+                            if (ReadFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &rd, nullptr) && rd > 0) {
+                                int wn = MultiByteToWideChar(CP_UTF8, 0, bytes.data(), static_cast<int>(rd), nullptr, 0);
+                                if (wn > 0) {
+                                    std::wstring ws(static_cast<size_t>(wn), L'\0');
+                                    MultiByteToWideChar(CP_UTF8, 0, bytes.data(), static_cast<int>(rd), ws.data(), wn);
+                                    ReleasesCatalog cached{};
+                                    if (parse_releases_catalog_json(ref new Platform::String(ws.c_str()), cached)) {
+                                        cat = std::move(cached);
+                                    }
+                                }
+                            }
+                        }
+                        CloseHandle(h);
+                    }
+                }
+            } catch (...) {}
+        }
+        on_done(std::move(cat));
+    });
+}
+
+inline void show_xbox_supporting_package_dialog(
+    const std::wstring& engine_id,
+    std::function<void()> on_refresh) {
+    std::wstring clean_id = engine_id;
+    for (wchar_t& ch : clean_id) { if (ch == L'.') ch = L'-'; }
+    const std::wstring appx_name = L"Horizon.Engine." + clean_id + L"_x64.appx";
+
+    auto dialog = ref new Windows::UI::Xaml::Controls::ContentDialog();
+    dialog->Title = ref new Platform::String((L"Install Minecraft " + engine_id + L" Engine on Xbox").c_str());
+    std::wstring body =
+        L"Xbox does not allow in-app package installation.\n\n"
+        L"To install this engine as a supporting Optional Package:\n"
+        L"1. Open Xbox Device Portal in a browser at https://<xbox-ip>:11443\n"
+        L"2. Under My games & apps -> Add, select " + appx_name + L"\n"
+        L"3. Wait for installation to finish, then select Refresh Engines below.";
+    auto tb = ref new Windows::UI::Xaml::Controls::TextBlock();
+    tb->Text = ref new Platform::String(body.c_str());
+    tb->TextWrapping = Windows::UI::Xaml::TextWrapping::Wrap;
+    dialog->Content = tb;
+    dialog->PrimaryButtonText = L"Refresh Engines";
+    dialog->CloseButtonText = L"Close";
+    dialog->DefaultButton = Windows::UI::Xaml::Controls::ContentDialogButton::Primary;
+    Concurrency::create_task(dialog->ShowAsync()).then(
+        [on_refresh](Concurrency::task<Windows::UI::Xaml::Controls::ContentDialogResult> t) {
+            try {
+                if (t.get() == Windows::UI::Xaml::Controls::ContentDialogResult::Primary) {
+                    horizon_uwp::bridge::refresh_engines();
+                    if (on_refresh) on_refresh();
+                }
+            } catch (...) {}
+        });
+}
+
+inline void download_and_install_engine_async(
+    const CatalogEngineEntry& entry,
+    std::function<void(std::wstring)> on_status) {
+    if (entry.download_url.empty()) {
+        on_status(L"No download URL configured for Minecraft " + entry.id + L".");
+        return;
+    }
+    on_status(L"Downloading " + entry.display_name + L" package...");
+    auto url = ref new Windows::Foundation::Uri(ref new Platform::String(entry.download_url.c_str()));
+    std::wstring clean_id = entry.id;
+    for (wchar_t& ch : clean_id) { if (ch == L'.') ch = L'-'; }
+    const std::wstring filename = L"Horizon.Engine." + clean_id + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
+    const std::wstring expected_sha = entry.sha256;
+
+    auto http = ref new Windows::Web::Http::HttpClient();
+    Concurrency::create_task(http->GetBufferAsync(url)).then(
+        [filename, expected_sha, on_status](Concurrency::task<Windows::Storage::Streams::IBuffer^> t) {
+            try {
+                auto buf = t.get();
+                auto provider = Windows::Security::Cryptography::Core::HashAlgorithmProvider::OpenAlgorithm(
+                    Windows::Security::Cryptography::Core::HashAlgorithmNames::Sha256);
+                auto actual_sha = to_lower_hex(provider->HashData(buf));
+                if (!expected_sha.empty() && actual_sha != expected_sha) {
+                    on_status(L"SHA-256 verification failed for " + filename);
+                    return;
+                }
+                auto temp = Windows::Storage::ApplicationData::Current->TemporaryFolder;
+                Concurrency::create_task(temp->CreateFileAsync(
+                    ref new Platform::String(filename.c_str()),
+                    Windows::Storage::CreationCollisionOption::ReplaceExisting))
+                    .then([buf, filename, on_status](Windows::Storage::StorageFile^ file) {
+                        return Concurrency::create_task(Windows::Storage::FileIO::WriteBufferAsync(file, buf))
+                            .then([file, filename, on_status]() {
+                                on_status(L"Opening Windows App Installer for " + filename + L"...");
+                                return Concurrency::create_task(Windows::System::Launcher::LaunchFileAsync(file));
+                            });
+                    }).then([on_status](Concurrency::task<bool> launched) {
+                        try {
+                            if (!launched.get()) {
+                                on_status(L"Could not launch App Installer. Sideload the downloaded .appx manually.");
+                            }
+                        } catch (...) {
+                            on_status(L"Could not launch App Installer.");
+                        }
+                    });
+            } catch (Platform::Exception^ ex) {
+                on_status(L"Engine download failed: " + std::wstring(ex->Message->Data()));
+            }
+        });
+}
+
+inline void prepare_assets_streaming_async(
+    const std::wstring& minecraft_version,
+    std::function<void(std::wstring)> on_status,
+    std::function<void(bool)> on_done) {
+    on_status(L"Fetching Mojang manifest for Minecraft " + minecraft_version + L"...");
+    auto http = ref new Windows::Web::Http::HttpClient();
+    auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(kMojangManifestUrl));
+    Concurrency::create_task(http->GetStringAsync(uri)).then(
+        [http, minecraft_version, on_status, on_done](Concurrency::task<Platform::String^> t) {
+            try {
+                auto text = t.get();
+                Windows::Data::Json::JsonObject^ root = nullptr;
+                if (!Windows::Data::Json::JsonObject::TryParse(text, &root) || !root || !root->HasKey(L"versions")) {
+                    on_status(L"Invalid Mojang version manifest.");
+                    on_done(false);
+                    return;
+                }
+                std::wstring ver_url;
+                auto versions = root->GetNamedArray(L"versions");
+                for (unsigned i = 0; i < versions->Size; ++i) {
+                    auto v = versions->GetObjectAt(i);
+                    if (json_str(v, L"id") == minecraft_version) {
+                        ver_url = json_str(v, L"url");
+                        break;
+                    }
+                }
+                if (ver_url.empty()) {
+                    on_status(L"Minecraft " + minecraft_version + L" not found in Mojang manifest.");
+                    on_done(false);
+                    return;
+                }
+                on_status(L"Downloading " + minecraft_version + L" metadata...");
+                Concurrency::create_task(http->GetStringAsync(ref new Windows::Foundation::Uri(ref new Platform::String(ver_url.c_str()))))
+                    .then([http, minecraft_version, on_status, on_done](Concurrency::task<Platform::String^> vt) {
+                        try {
+                            auto vtext = vt.get();
+                            Windows::Data::Json::JsonObject^ vobj = nullptr;
+                            if (!Windows::Data::Json::JsonObject::TryParse(vtext, &vobj) || !vobj || !vobj->HasKey(L"downloads")) {
+                                on_status(L"Invalid version metadata.");
+                                on_done(false);
+                                return;
+                            }
+                            auto client = vobj->GetNamedObject(L"downloads")->GetNamedObject(L"client");
+                            const std::wstring client_url = json_str(client, L"url");
+                            const std::wstring client_sha1 = json_str(client, L"sha1");
+                            if (client_url.empty()) {
+                                on_status(L"Missing client.jar URL.");
+                                on_done(false);
+                                return;
+                            }
+                            on_status(L"Streaming client.jar from Mojang CDN...");
+                            Concurrency::create_task(http->GetInputStreamAsync(ref new Windows::Foundation::Uri(ref new Platform::String(client_url.c_str()))))
+                                .then([minecraft_version, client_sha1, on_status, on_done](Concurrency::task<Windows::Storage::Streams::IInputStream^> st) {
+                                    try {
+                                        auto stream = st.get();
+                                        const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
+                                        const std::wstring res_root = local + L"\\resources";
+                                        const std::wstring ver_dir = res_root + L"\\" + minecraft_version;
+                                        CreateDirectoryW(res_root.c_str(), nullptr);
+                                        CreateDirectoryW(ver_dir.c_str(), nullptr);
+                                        const std::wstring jar_path = ver_dir + L"\\client.jar";
+
+                                        // Stream client.jar in 64 KiB chunks (bounded << 64 MiB working RAM).
+                                        auto hasher = Windows::Security::Cryptography::Core::HashAlgorithmProvider::OpenAlgorithm(
+                                            Windows::Security::Cryptography::Core::HashAlgorithmNames::Sha256)->CreateHash();
+                                        HANDLE hfile = CreateFile2(jar_path.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+                                        if (hfile == INVALID_HANDLE_VALUE) {
+                                            on_status(L"Could not create client.jar in LocalState.");
+                                            on_done(false);
+                                            return;
+                                        }
+                                        auto chunk_buf = ref new Windows::Storage::Streams::Buffer(65536);
+                                        uint64_t total_bytes = 0;
+                                        while (true) {
+                                            auto read_buf = Concurrency::create_task(stream->ReadAsync(
+                                                chunk_buf, 65536, Windows::Storage::Streams::InputStreamOptions::Partial)).get();
+                                            if (read_buf->Length == 0) break;
+                                            hasher->Append(read_buf);
+                                            Microsoft::WRL::ComPtr<Windows::Storage::Streams::IBufferByteAccess> access;
+                                            if (SUCCEEDED(reinterpret_cast<IInspectable*>(read_buf)->QueryInterface(IID_PPV_ARGS(&access)))) {
+                                                byte* ptr = nullptr;
+                                                if (SUCCEEDED(access->Buffer(&ptr)) && ptr) {
+                                                    DWORD written = 0;
+                                                    WriteFile(hfile, ptr, read_buf->Length, &written, nullptr);
+                                                    total_bytes += written;
+                                                }
+                                            }
+                                        }
+                                        CloseHandle(hfile);
+                                        const std::wstring sha256 = to_lower_hex(hasher->GetValueAndReset());
+
+                                        // Write horizon-resources.json (schema 7, HZDATA v2).
+                                        std::string manifest =
+                                            "{\n  \"schema\": 7,\n  \"minecraft\": \"";
+                                        for (wchar_t c : minecraft_version) manifest.push_back(static_cast<char>(c));
+                                        manifest += "\",\n  \"client_sha1\": \"";
+                                        for (wchar_t c : client_sha1) manifest.push_back(static_cast<char>(c));
+                                        manifest += "\",\n  \"client_sha256\": \"";
+                                        for (wchar_t c : sha256) manifest.push_back(static_cast<char>(c));
+                                        manifest += "\",\n  \"archive\": \"horizon-data.bin\",\n  \"archive_format\": \"hzdata-v2\"\n}\n";
+
+                                        const std::wstring mpath = ver_dir + L"\\horizon-resources.json";
+                                        HANDLE hm = CreateFile2(mpath.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+                                        if (hm != INVALID_HANDLE_VALUE) {
+                                            DWORD wr = 0;
+                                            WriteFile(hm, manifest.data(), static_cast<DWORD>(manifest.size()), &wr, nullptr);
+                                            CloseHandle(hm);
+                                        }
+
+                                        on_status(L"Assets prepared for Minecraft " + minecraft_version + L" (" +
+                                                  std::to_wstring(total_bytes / (1024 * 1024)) + L" MB streamed).");
+                                        on_done(true);
+                                    } catch (Platform::Exception^ ex) {
+                                        on_status(L"Asset streaming failed: " + std::wstring(ex->Message->Data()));
+                                        on_done(false);
+                                    }
+                                });
+                        } catch (Platform::Exception^ ex) {
+                            on_status(L"Version metadata failed: " + std::wstring(ex->Message->Data()));
+                            on_done(false);
+                        }
+                    });
+            } catch (Platform::Exception^ ex) {
+                on_status(L"Mojang manifest fetch failed: " + std::wstring(ex->Message->Data()));
+                on_done(false);
+            }
+        });
+}
+
+inline std::wstring parse_toml_field_w(const std::wstring& text, const std::wstring& key) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find(L'\n', pos);
+        if (nl == std::wstring::npos) nl = text.size();
+        std::wstring line = text.substr(pos, nl - pos);
+        pos = nl + 1;
+        size_t s = line.find_first_not_of(L" \t\r");
+        if (s == std::wstring::npos) continue;
+        line = line.substr(s);
+        if (line.compare(0, key.size(), key) == 0) {
+            size_t eq = line.find(L'=', key.size());
+            if (eq == std::wstring::npos) continue;
+            size_t q1 = line.find(L'"', eq + 1);
+            if (q1 == std::wstring::npos) continue;
+            size_t q2 = line.find(L'"', q1 + 1);
+            if (q2 != std::wstring::npos) return line.substr(q1 + 1, q2 - q1 - 1);
+        }
+    }
+    return {};
+}
+
+inline void fetch_compatible_mods_async(
+    const std::wstring& engine_id,
+    const std::wstring& horizon_commit,
+    const horizon_uwp::bridge::EngineCapabilities& caps,
+    std::function<void(std::vector<CatalogModEntry>)> on_done) {
+    auto http = ref new Windows::Web::Http::HttpClient();
+    http->DefaultRequestHeaders->UserAgent->TryParseAdd(L"MCHorizonUWP/0.4.0");
+    auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(kHorizonModsApiUrl));
+    Concurrency::create_task(http->GetStringAsync(uri)).then(
+        [http, engine_id, horizon_commit, caps, on_done](Concurrency::task<Platform::String^> t) {
+            std::vector<CatalogModEntry> mods;
+            try {
+                auto body = t.get();
+                Windows::Data::Json::JsonArray^ arr = nullptr;
+                if (Windows::Data::Json::JsonArray::TryParse(body, &arr) && arr) {
+                    const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
+                    const std::wstring mods_dir = local + L"\\mods\\" + engine_id;
+                    const std::wstring shaders_dir = local + L"\\shaderpacks";
+                    const std::wstring commit_prefix = horizon_commit.size() >= 7 ? horizon_commit.substr(0, 7) : horizon_commit;
+                    unsigned limit = (std::min)(arr->Size, 24u);
+                    for (unsigned i = 0; i < limit; ++i) {
+                        auto item = arr->GetObjectAt(i);
+                        std::wstring fname = json_str(item, L"name");
+                        if (fname.size() < 6 || fname.compare(fname.size() - 5, 5, L".toml") != 0 || fname == L"revoked.toml") {
+                            continue;
+                        }
+                        try {
+                            auto raw_uri = ref new Windows::Foundation::Uri(
+                                ref new Platform::String((std::wstring(kHorizonModsRawBase) + fname).c_str()));
+                            auto toml = std::wstring(Concurrency::create_task(http->GetStringAsync(raw_uri)).get()->Data());
+                            if (!commit_prefix.empty() && toml.find(commit_prefix) == std::wstring::npos) continue;
+                            std::wstring kind = parse_toml_field_w(toml, L"kind");
+                            if (kind.empty()) kind = L"content-mod";
+                            bool allowed = false;
+                            if (kind == L"wasm-mod" || kind == L"wasm") allowed = caps.wasm_mods;
+                            else if (kind == L"shader-pack" || kind == L"shaderpack") allowed = caps.shader_packs;
+                            else if (kind == L"content-mod" || kind == L"content" || kind == L"datapack" || kind == L"resourcepack") allowed = caps.content_mods;
+                            if (!allowed) continue;
+
+                            CatalogModEntry m{};
+                            m.id = fname.substr(0, fname.size() - 5);
+                            m.name = parse_toml_field_w(toml, L"name");
+                            if (m.name.empty()) m.name = m.id;
+                            m.version = parse_toml_field_w(toml, L"version");
+                            if (m.version.empty()) m.version = L"latest";
+                            m.kind = kind;
+                            m.download_url = parse_toml_field_w(toml, L"url");
+                            if (m.download_url.empty()) m.download_url = parse_toml_field_w(toml, L"download_url");
+                            if (m.download_url.empty()) continue;
+                            m.sha256 = parse_toml_field_w(toml, L"sha256");
+                            const bool is_shader = (kind == L"shader-pack" || kind == L"shaderpack");
+                            m.installed = file_exists_w(is_shader
+                                ? (shaders_dir + L"\\" + m.id + L".hshader")
+                                : (mods_dir + L"\\" + m.id + L".hmod"));
+                            mods.push_back(std::move(m));
+                        } catch (...) {}
+                    }
+                }
+            } catch (...) {}
+            on_done(std::move(mods));
+        });
+}
+
+inline void install_mod_async(
+    const std::wstring& engine_id,
+    const CatalogModEntry& mod,
+    std::function<void(std::wstring)> on_status) {
+    on_status(L"Downloading " + mod.name + L"...");
+    auto http = ref new Windows::Web::Http::HttpClient();
+    auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(mod.download_url.c_str()));
+    Concurrency::create_task(http->GetBufferAsync(uri)).then(
+        [engine_id, mod, on_status](Concurrency::task<Windows::Storage::Streams::IBuffer^> t) {
+            try {
+                auto buf = t.get();
+                auto provider = Windows::Security::Cryptography::Core::HashAlgorithmProvider::OpenAlgorithm(
+                    Windows::Security::Cryptography::Core::HashAlgorithmNames::Sha256);
+                auto actual_sha = to_lower_hex(provider->HashData(buf));
+                if (!mod.sha256.empty() && actual_sha != mod.sha256) {
+                    on_status(L"SHA-256 mismatch for " + mod.name);
+                    return;
+                }
+                const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
+                const bool is_shader = (mod.kind == L"shader-pack" || mod.kind == L"shaderpack");
+                std::wstring dest_dir = is_shader ? (local + L"\\shaderpacks") : (local + L"\\mods");
+                CreateDirectoryW(dest_dir.c_str(), nullptr);
+                if (!is_shader) {
+                    dest_dir += L"\\" + engine_id;
+                    CreateDirectoryW(dest_dir.c_str(), nullptr);
+                }
+                const std::wstring dest_path = dest_dir + L"\\" + mod.id + (is_shader ? L".hshader" : L".hmod");
+                HANDLE h = CreateFile2(dest_path.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+                if (h == INVALID_HANDLE_VALUE) {
+                    on_status(L"Could not write " + mod.name);
+                    return;
+                }
+                Microsoft::WRL::ComPtr<Windows::Storage::Streams::IBufferByteAccess> access;
+                if (SUCCEEDED(reinterpret_cast<IInspectable*>(buf)->QueryInterface(IID_PPV_ARGS(&access)))) {
+                    byte* ptr = nullptr;
+                    if (SUCCEEDED(access->Buffer(&ptr)) && ptr) {
+                        DWORD wr = 0;
+                        WriteFile(h, ptr, buf->Length, &wr, nullptr);
+                    }
+                }
+                CloseHandle(h);
+                on_status(L"Installed " + mod.name + L" v" + mod.version + L".");
+            } catch (Platform::Exception^ ex) {
+                on_status(L"Mod install failed: " + std::wstring(ex->Message->Data()));
+            }
+        });
+}
+
+} // namespace horizon_uwp::hub

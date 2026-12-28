@@ -8,6 +8,7 @@ public enum EnginePackagingMode
     SingleVersion,
     UnifiedDualVersion,
     ModularFrameworkPackages,
+    OptionalEnginePackages,
 }
 
 public sealed record EngineArtifact(
@@ -148,6 +149,11 @@ public static class MultiVersionEnginePackage
                 args.Add(string.Join(",", frameworkNames));
                 break;
 
+            case EnginePackagingMode.OptionalEnginePackages:
+                // Path 2 Main Shell: zero bundled engine DLLs, no static engine dependencies.
+                args.Add("-ShellOnly");
+                break;
+
             default:
                 throw new ArgumentOutOfRangeException(nameof(plan.Mode), plan.Mode, null);
         }
@@ -190,6 +196,37 @@ public static class MultiVersionEnginePackage
         sb.AppendLine(@"  </Properties>");
         sb.AppendLine(@"  <Dependencies>");
         sb.AppendLine(@"    <TargetDeviceFamily Name=""Windows.Universal"" MinVersion=""10.0.15063.0"" MaxVersionTested=""10.0.26100.0"" />");
+        sb.AppendLine(@"  </Dependencies>");
+        sb.AppendLine(@"  <Resources><Resource Language=""en-us"" /></Resources>");
+        sb.AppendLine(@"</Package>");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Generates an AppxManifest.xml for a Path 2 UWP Optional Package
+    /// (<uap3:MainPackageDependency />) that attaches dynamically to MCHorizonUWP.
+    /// </summary>
+    public static string BuildOptionalEngineManifest(
+        string minecraftVersion,
+        string architecture,
+        string mainPackageName = "MCHorizonUWP",
+        string publisher = "CN=MegaBytesMe",
+        string packageVersion = "1.0.0.0")
+    {
+        var cleanVer = ValidateMinecraftVersion(minecraftVersion);
+        var identity = EngineFrameworkIdentity(cleanVer);
+        var sb = new StringBuilder();
+        sb.AppendLine(@"<?xml version=""1.0"" encoding=""utf-8""?>");
+        sb.AppendLine(@"<Package xmlns=""http://schemas.microsoft.com/appx/manifest/foundation/windows10"" xmlns:uap3=""http://schemas.microsoft.com/appx/manifest/uap/windows10/3"" IgnorableNamespaces=""uap3"">");
+        sb.AppendLine($@"  <Identity Name=""{identity}"" Publisher=""{publisher}"" Version=""{packageVersion}"" ProcessorArchitecture=""{architecture}"" />");
+        sb.AppendLine(@"  <Properties>");
+        sb.AppendLine($@"    <DisplayName>Horizon Engine {cleanVer}</DisplayName>");
+        sb.AppendLine(@"    <PublisherDisplayName>MegaBytesMe</PublisherDisplayName>");
+        sb.AppendLine(@"    <Logo>Assets\StoreLogo.png</Logo>");
+        sb.AppendLine(@"  </Properties>");
+        sb.AppendLine(@"  <Dependencies>");
+        sb.AppendLine(@"    <TargetDeviceFamily Name=""Windows.Universal"" MinVersion=""10.0.15063.0"" MaxVersionTested=""10.0.26100.0"" />");
+        sb.AppendLine($@"    <uap3:MainPackageDependency Name=""{mainPackageName}"" />");
         sb.AppendLine(@"  </Dependencies>");
         sb.AppendLine(@"  <Resources><Resource Language=""en-us"" /></Resources>");
         sb.AppendLine(@"</Package>");

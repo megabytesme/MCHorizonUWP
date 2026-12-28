@@ -23,7 +23,8 @@ param(
     [string]$EmbeddedNativeMods,
     [string]$WasmStandardLibrary,
     [switch]$LegacyArm32Wasm,
-    [switch]$McpListener
+    [switch]$McpListener,
+    [switch]$ShellOnly
 )
 $ErrorActionPreference = 'Stop'
 if (-not $WinUIFramework) { $WinUIFramework = if ($Architecture -eq 'arm') { '2.7' } else { '2.8' } }
@@ -210,7 +211,10 @@ $licenseFiles = @{
 }
 foreach ($name in $licenseFiles.Keys) {
     $source = Join-Path $repositoryRoot $licenseFiles[$name]
-    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing license: $source" }
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        if ($ShellOnly -and $name -ne 'BearSSL.txt') { continue }
+        throw "Missing license: $source"
+    }
     Copy-Item -LiteralPath $source -Destination (Join-Path $licenseStage $name) -Force
 }
 if ($AngleBin) {
@@ -322,7 +326,7 @@ if ($EmbeddedNativeMods) {
     $manifest = $manifestXml.OuterXml
 }
 if ($McpListener) {
-    if (-not $Game -or (-not $GameBridge -and -not $Engines -and -not $EngineFrameworkNames)) { throw 'MCP listener capability requires a game host and bridge.' }
+    if (-not $Game -or (-not $GameBridge -and -not $Engines -and -not $EngineFrameworkNames -and -not $ShellOnly)) { throw 'MCP listener capability requires a game host and bridge (or -ShellOnly).' }
     $manifestXml = [xml]$manifest
     $namespace = $manifestXml.DocumentElement.NamespaceURI
     $capabilities = $manifestXml.Package.Capabilities

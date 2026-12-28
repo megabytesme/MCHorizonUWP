@@ -1,7 +1,9 @@
 #include "BridgeLoader.h"
 #include <windows.h>
 #include <windows.applicationmodel.h>
+#include <windows.data.json.h>
 #include <windows.storage.h>
+#include <windows.system.profile.h>
 #ifdef HORIZON_UWP_MCP
 #include "../mcp/host/McpListener.h"
 #endif
@@ -13,8 +15,10 @@
 #include <vector>
 
 using namespace Windows::ApplicationModel;
+using namespace Windows::Data::Json;
 using namespace Windows::Foundation;
 using namespace Windows::Storage;
+using namespace Windows::System::Profile;
 
 namespace horizon_uwp::bridge {
 namespace {
@@ -153,20 +157,125 @@ void write_small_text_file(const std::wstring& path, const std::wstring& text) {
     CloseHandle(file);
 }
 
+std::wstring read_utf8_file_wide(const std::wstring& path) {
+    HANDLE file = CreateFile2(path.c_str(), GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              OPEN_EXISTING, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return {};
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > 256 * 1024) {
+        CloseHandle(file);
+        return {};
+    }
+    std::string bytes(static_cast<size_t>(size.QuadPart), '\0');
+    DWORD read = 0;
+    const BOOL ok = ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr);
+    CloseHandle(file);
+    if (!ok || read == 0) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, bytes.data(), static_cast<int>(read), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring wide(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, bytes.data(), static_cast<int>(read), wide.data(), needed);
+    return wide;
+}
+
+std::wstring json_get_string(JsonObject^ obj, const wchar_t* key, const std::wstring& fallback = L"") {
+    auto k = ref new Platform::String(key);
+    if (!obj->HasKey(k)) return fallback;
+    auto val = obj->GetNamedValue(k);
+    if (val->ValueType == JsonValueType::String) {
+        return val->GetString()->Data();
+    }
+    return fallback;
+}
+
+int32_t json_get_i32(JsonObject^ obj, const wchar_t* key, int32_t fallback = 0) {
+    auto k = ref new Platform::String(key);
+    if (!obj->HasKey(k)) return fallback;
+    auto val = obj->GetNamedValue(k);
+    if (val->ValueType == JsonValueType::Number) {
+        return static_cast<int32_t>(val->GetNumber());
+    }
+    return fallback;
+}
+
+bool json_get_bool(JsonObject^ obj, const wchar_t* key, bool fallback = false) {
+    auto k = ref new Platform::String(key);
+    if (!obj->HasKey(k)) return fallback;
+    auto val = obj->GetNamedValue(k);
+    if (val->ValueType == JsonValueType::Boolean) {
+        return val->GetBoolean();
+    }
+    return fallback;
+}
+
+bool parse_engine_manifest_file(const std::wstring& manifest_path, EngineVersionInfo& info) {
+    const std::wstring text = read_utf8_file_wide(manifest_path);
+    if (text.empty()) return false;
+    JsonObject^ obj = nullptr;
+    if (!JsonObject::TryParse(ref new Platform::String(text.c_str()), &obj) || obj == nullptr) {
+        return false;
+    }
+
+    info.contract_version = static_cast<uint32_t>(json_get_i32(obj, L"contract_version", ENGINE_CONTRACT_VERSION));
+    info.launcher_abi_min = static_cast<uint32_t>(json_get_i32(obj, L"launcher_abi_min", LAUNCHER_ABI));
+    info.launcher_abi_max = static_cast<uint32_t>(json_get_i32(obj, L"launcher_abi_max", LAUNCHER_ABI));
+    const std::wstring id = json_get_string(obj, L"id");
+    if (!id.empty()) info.id = id;
+    const std::wstring display = json_get_string(obj, L"display_name");
+    if (!display.empty()) info.display_name = display;
+    info.channel = json_get_string(obj, L"channel", info.id == L"26.3" ? L"legacy-mods" : L"latest");
+    info.minecraft_version = json_get_string(obj, L"minecraft_version", info.id);
+    info.protocol_version = json_get_i32(obj, L"protocol_version", 0);
+    info.data_version = json_get_i32(obj, L"data_version", 0);
+    info.horizon_commit = json_get_string(obj, L"horizon_commit");
+    info.resource_schema = static_cast<uint32_t>(json_get_i32(obj, L"resource_schema", 7));
+    info.archive_format = json_get_string(obj, L"archive_format", L"hzdata-v2");
+    const std::wstring entry = json_get_string(obj, L"entrypoint");
+    if (!entry.empty()) info.entrypoint = entry;
+    info.sha256 = json_get_string(obj, L"sha256");
+
+    if (obj->HasKey(L"capabilities")) {
+        auto cap_val = obj->GetNamedValue(L"capabilities");
+        if (cap_val->ValueType == JsonValueType::Object) {
+            auto caps = cap_val->GetObject();
+            info.capabilities.content_mods = json_get_bool(caps, L"content_mods", true);
+            info.capabilities.wasm_mods = json_get_bool(caps, L"wasm_mods", false);
+            info.capabilities.shader_packs = json_get_bool(caps, L"shader_packs", true);
+            info.capabilities.baked_native_mods.clear();
+            if (caps->HasKey(L"baked_native_mods")) {
+                auto arr_val = caps->GetNamedValue(L"baked_native_mods");
+                if (arr_val->ValueType == JsonValueType::Array) {
+                    auto arr = arr_val->GetArray();
+                    for (unsigned i = 0; i < arr->Size; ++i) {
+                        auto item = arr->GetAt(i);
+                        if (item->ValueType == JsonValueType::String) {
+                            info.capabilities.baked_native_mods.push_back(item->GetString()->Data());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    info.abi_compatible = (info.contract_version == ENGINE_CONTRACT_VERSION) &&
+                          (info.launcher_abi_min <= LAUNCHER_ABI) &&
+                          (LAUNCHER_ABI <= info.launcher_abi_max);
+    return true;
+}
+
 std::wstring format_display_name(const std::wstring& id, bool from_dependency) {
     std::wstring label;
     if (id == L"26.3") {
-        label = L"26.3 (Mod Ecosystem Final)";
+        label = L"Minecraft 26.3 (Mod Ecosystem)";
     } else if (id == L"26.4.1") {
-        label = L"26.4.1 (Latest)";
+        label = L"Minecraft 26.4.1";
     } else if (id == L"default") {
         label = L"Bundled Horizon Engine";
     } else {
-        label = id;
+        label = L"Minecraft " + id;
     }
-    if (from_dependency) {
-        label += L" [Optional Package]";
-    }
+    (void)from_dependency;
     return label;
 }
 
@@ -206,18 +315,35 @@ void scan_engines_dir(const std::wstring& root_path, bool is_packaged_relative,
         std::wstring ver = find_data.cFileName;
         if (ver == L"." || ver == L"..") continue;
         const std::wstring ver_dir = engines_root + L"\\" + ver;
-        const std::wstring dll_name = find_bridge_dll_in_dir(ver_dir);
-        if (dll_name.empty()) continue;
-        if (has_engine_id(out, ver)) continue;
-
         EngineVersionInfo info{};
         info.id = ver;
+        info.minecraft_version = ver;
         info.display_name = format_display_name(ver, from_dependency);
+        info.channel = (ver == L"26.3") ? L"legacy-mods" : L"latest";
         info.is_packaged_relative = true;
         info.from_dependency = from_dependency;
+        info.package_root = ver_dir;
+
+        const std::wstring manifest_path = ver_dir + L"\\engine.json";
+        if (file_exists(manifest_path)) {
+            parse_engine_manifest_file(manifest_path, info);
+        }
+
+        std::wstring dll_name = info.entrypoint;
+        if (dll_name.empty() || !file_exists(ver_dir + L"\\" + dll_name)) {
+            dll_name = find_bridge_dll_in_dir(ver_dir);
+        }
+        if (dll_name.empty()) continue;
+        if (has_engine_id(out, info.id)) continue;
+
+        info.entrypoint = dll_name;
         info.dll_path = L"engines\\" + ver + L"\\" + dll_name;
+        const std::wstring wasm_std = ver_dir + L"\\horizon-wasm-std.wasm";
+        if (file_exists(wasm_std)) {
+            info.wasm_std_path = wasm_std;
+        }
         const std::wstring res_dir = ver_dir + L"\\resources";
-        if (file_exists(res_dir + L"\\horizon-resources.json")) {
+        if (file_exists(res_dir + L"\\horizon-data.bin") || file_exists(res_dir + L"\\horizon-resources.json")) {
             info.resources_dir = res_dir;
         }
         out.push_back(std::move(info));
@@ -248,10 +374,7 @@ void discover_locked() {
         const std::wstring installed = current_pkg->InstalledLocation->Path->Data();
         const std::wstring publisher = current_pkg->Id->Publisher->Data();
 
-        // 1. Bundled multi-version layout: InstalledLocation\engines\<ver>\horizon_uwp_game_bridge.dll
-        scan_engines_dir(installed, true, false, g_engines);
-
-        // 2. Modular Optional Packages / Framework dependencies via Package::Current->Dependencies
+        // 1. Modular Optional Packages / Framework dependencies via Package::Current->Dependencies
         auto deps = current_pkg->Dependencies;
         for (unsigned i = 0; i < deps->Size; ++i) {
             auto dep = deps->GetAt(i);
@@ -260,44 +383,76 @@ void discover_locked() {
             const std::wstring dep_name = dep->Id->Name->Data();
             const std::wstring dep_root = dep->InstalledLocation->Path->Data();
 
-            // Check engines\<ver>\... inside dependency
-            scan_engines_dir(dep_root, false, true, g_engines);
+            // Check engines\<ver>\... inside Optional Package (collision-free LoadPackagedLibrary path)
+            scan_engines_dir(dep_root, true, true, g_engines);
 
-            // Check root-level bridge DLL inside a Horizon.Engine.<ver> optional/framework package
-            const std::wstring root_dll = find_bridge_dll_in_dir(dep_root);
+            // Check root-level engine.json + bridge DLL inside a Horizon.Engine.<ver> optional/framework package
+            EngineVersionInfo root_info{};
+            root_info.from_dependency = true;
+            root_info.is_packaged_relative = true;
+            root_info.package_root = dep_root;
+            const std::wstring root_manifest = dep_root + L"\\engine.json";
+            const bool has_manifest = file_exists(root_manifest) && parse_engine_manifest_file(root_manifest, root_info);
+            std::wstring root_dll = has_manifest ? root_info.entrypoint : L"";
+            if (root_dll.empty() || !file_exists(dep_root + L"\\" + root_dll)) {
+                root_dll = find_bridge_dll_in_dir(dep_root);
+            }
             if (!root_dll.empty()) {
-                std::wstring ver = read_small_text_file(dep_root + L"\\engine-version.txt");
-                if (ver.empty()) ver = version_from_package_name(dep_name);
-                if (ver.empty()) ver = dep_name;
-                if (!has_engine_id(g_engines, ver)) {
-                    EngineVersionInfo info{};
-                    info.id = ver;
-                    info.display_name = format_display_name(ver, true);
-                    info.is_packaged_relative = true;
-                    info.from_dependency = true;
-                    info.dll_path = root_dll;
+                if (root_info.id.empty()) {
+                    root_info.id = read_small_text_file(dep_root + L"\\engine-version.txt");
+                    if (root_info.id.empty()) root_info.id = version_from_package_name(dep_name);
+                    if (root_info.id.empty()) root_info.id = dep_name;
+                }
+                if (root_info.display_name.empty()) {
+                    root_info.display_name = format_display_name(root_info.id, true);
+                }
+                if (root_info.minecraft_version.empty()) {
+                    root_info.minecraft_version = root_info.id;
+                }
+                if (!has_engine_id(g_engines, root_info.id)) {
+                    root_info.entrypoint = root_dll;
+                    root_info.dll_path = root_dll;
+                    const std::wstring wasm_std = dep_root + L"\\horizon-wasm-std.wasm";
+                    if (file_exists(wasm_std)) root_info.wasm_std_path = wasm_std;
                     const std::wstring res_dir = dep_root + L"\\resources";
-                    if (file_exists(res_dir + L"\\horizon-resources.json")) {
-                        info.resources_dir = res_dir;
+                    if (file_exists(res_dir + L"\\horizon-data.bin") || file_exists(res_dir + L"\\horizon-resources.json")) {
+                        root_info.resources_dir = res_dir;
                     }
-                    g_engines.push_back(std::move(info));
+                    g_engines.push_back(std::move(root_info));
                 }
             }
         }
 
+        // 2. Developer override / bundled multi-version layout: InstalledLocation\engines\<ver>\...
+        scan_engines_dir(installed, true, false, g_engines);
+
         // 3. Single-version root fallback: InstalledLocation\horizon_uwp_game_bridge.dll
         const std::wstring root_dll = find_bridge_dll_in_dir(installed);
         if (!root_dll.empty() && g_engines.empty()) {
-            std::wstring ver = read_small_text_file(installed + L"\\engine-version.txt");
-            if (ver.empty()) ver = L"default";
             EngineVersionInfo info{};
-            info.id = ver;
-            info.display_name = format_display_name(ver, false);
+            info.package_root = installed;
+            const std::wstring root_manifest = installed + L"\\engine.json";
+            if (file_exists(root_manifest)) {
+                parse_engine_manifest_file(root_manifest, info);
+            }
+            if (info.id.empty()) {
+                info.id = read_small_text_file(installed + L"\\engine-version.txt");
+                if (info.id.empty()) info.id = L"default";
+            }
+            if (info.display_name.empty()) {
+                info.display_name = format_display_name(info.id, false);
+            }
+            if (info.minecraft_version.empty()) {
+                info.minecraft_version = info.id;
+            }
             info.is_packaged_relative = true;
             info.from_dependency = false;
+            info.entrypoint = root_dll;
             info.dll_path = root_dll;
+            const std::wstring wasm_std = installed + L"\\horizon-wasm-std.wasm";
+            if (file_exists(wasm_std)) info.wasm_std_path = wasm_std;
             const std::wstring res_dir = installed + L"\\resources";
-            if (file_exists(res_dir + L"\\horizon-resources.json")) {
+            if (file_exists(res_dir + L"\\horizon-data.bin") || file_exists(res_dir + L"\\horizon-resources.json")) {
                 info.resources_dir = res_dir;
             }
             g_engines.push_back(std::move(info));
@@ -305,7 +460,7 @@ void discover_locked() {
 
         std::sort(g_engines.begin(), g_engines.end(),
                   [](const EngineVersionInfo& a, const EngineVersionInfo& b) {
-                      return a.id < b.id;
+                      return a.id > b.id;
                   });
     } catch (...) {
         // Leave whatever was discovered.
@@ -331,19 +486,24 @@ void discover_locked() {
         }
     } catch (...) {}
 
-    if (!candidate.empty() && has_engine_id(g_engines, candidate)) {
+    if (!candidate.empty()) {
         g_selected_id = candidate;
-    } else if (has_engine_id(g_engines, L"26.4.1")) {
+    } else if (has_engine_id(g_engines, L"26.4.1") || g_engines.empty()) {
         g_selected_id = L"26.4.1";
-    } else if (!g_engines.empty()) {
+    } else {
         g_selected_id = g_engines.front().id;
     }
 }
 
-const EngineVersionInfo* find_engine_locked(const std::wstring& id) {
+const EngineVersionInfo* find_engine_exact_locked(const std::wstring& id) {
     for (const auto& entry : g_engines) {
         if (entry.id == id) return &entry;
     }
+    return nullptr;
+}
+
+const EngineVersionInfo* find_engine_locked(const std::wstring& id) {
+    if (const auto* exact = find_engine_exact_locked(id)) return exact;
     return g_engines.empty() ? nullptr : &g_engines.front();
 }
 
@@ -364,9 +524,13 @@ bool resolve_proc(HMODULE mod, const char* name, Fn& out, bool required = true) 
 bool load_locked() {
     if (g_loaded.load(std::memory_order_acquire)) return true;
     discover_locked();
-    const EngineVersionInfo* target = find_engine_locked(g_selected_id);
+    const EngineVersionInfo* target = find_engine_exact_locked(g_selected_id);
     if (!target) {
-        g_last_error = L"No Horizon engine bridge DLL was found in this package or its dependencies.";
+        g_last_error = L"Selected Horizon engine '" + g_selected_id + L"' is not installed.";
+        return false;
+    }
+    if (!target->abi_compatible) {
+        g_last_error = L"Launcher Update Required";
         return false;
     }
 
@@ -467,12 +631,90 @@ size_t copy_ascii_label(const std::wstring& src, unsigned char* buffer, size_t c
     return n;
 }
 
+PackageCatalog^ g_catalog = nullptr;
+std::function<void()> g_catalog_callback;
+
+void trigger_catalog_refresh() {
+    std::function<void()> cb;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_discovered = false;
+        discover_locked();
+        cb = g_catalog_callback;
+    }
+    if (cb) {
+        try { cb(); } catch (...) {}
+    }
+}
+
 } // namespace
 
 const std::vector<EngineVersionInfo>& discover_engines() {
     std::lock_guard<std::mutex> lock(g_mutex);
     discover_locked();
     return g_engines;
+}
+
+std::vector<EngineVersionInfo> refresh_engines() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_discovered = false;
+    discover_locked();
+    return g_engines;
+}
+
+void register_package_catalog_watcher(std::function<void()> on_changed) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_catalog_callback = std::move(on_changed);
+    if (g_catalog != nullptr) return;
+    try {
+        g_catalog = PackageCatalog::OpenForCurrentPackage();
+        if (g_catalog != nullptr) {
+            g_catalog->PackageInstalling += ref new TypedEventHandler<PackageCatalog^, PackageInstallingEventArgs^>(
+                [](PackageCatalog^, PackageInstallingEventArgs^ args) {
+                    if (args && args->IsComplete) trigger_catalog_refresh();
+                });
+            g_catalog->PackageUpdating += ref new TypedEventHandler<PackageCatalog^, PackageUpdatingEventArgs^>(
+                [](PackageCatalog^, PackageUpdatingEventArgs^ args) {
+                    if (args && args->IsComplete) trigger_catalog_refresh();
+                });
+            g_catalog->PackageUninstalling += ref new TypedEventHandler<PackageCatalog^, PackageUninstallingEventArgs^>(
+                [](PackageCatalog^, PackageUninstallingEventArgs^ args) {
+                    if (args && args->IsComplete) trigger_catalog_refresh();
+                });
+        }
+    } catch (...) {
+        g_catalog = nullptr;
+    }
+}
+
+bool is_xbox_device() {
+    try {
+        auto family = AnalyticsInfo::VersionInfo->DeviceFamily;
+        return family != nullptr && std::wstring(family->Data()) == L"Windows.Xbox";
+    } catch (...) {
+        return false;
+    }
+}
+
+std::wstring current_architecture() {
+    try {
+        switch (Package::Current->Id->Architecture) {
+        case Windows::System::ProcessorArchitecture::X64: return L"x64";
+        case Windows::System::ProcessorArchitecture::Arm64: return L"arm64";
+        case Windows::System::ProcessorArchitecture::Arm: return L"arm";
+        case Windows::System::ProcessorArchitecture::X86: return L"x86";
+        default: break;
+        }
+    } catch (...) {}
+#if defined(_M_AMD64)
+    return L"x64";
+#elif defined(_M_ARM64)
+    return L"arm64";
+#elif defined(_M_ARM)
+    return L"arm";
+#else
+    return L"x86";
+#endif
 }
 
 std::wstring selected_engine_id() {
@@ -484,7 +726,7 @@ std::wstring selected_engine_id() {
 bool select_engine_id(const std::wstring& id) {
     std::lock_guard<std::mutex> lock(g_mutex);
     discover_locked();
-    if (!has_engine_id(g_engines, id)) return false;
+    if (id.empty()) return false;
     g_selected_id = id;
     try {
         auto values = ApplicationData::Current->LocalSettings->Values;
@@ -493,6 +735,12 @@ bool select_engine_id(const std::wstring& id) {
         write_small_text_file(local_path + L"\\selected-engine.txt", id);
     } catch (...) {}
     return !g_loaded.load(std::memory_order_acquire) || g_loaded_id == id;
+}
+
+const EngineVersionInfo* find_installed_engine(const std::wstring& id) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    discover_locked();
+    return find_engine_exact_locked(id);
 }
 
 bool is_engine_loaded() {

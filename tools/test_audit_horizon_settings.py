@@ -45,6 +45,8 @@ class AuditSchemaTests(unittest.TestCase):
     def test_offline_fixture_receipt_covers_each_native_fixture(self):
         fixture_root = audit.ROOT / "tools/feature-audit-fixtures/native"
         receipt_path = audit.ROOT / audit.OUTPUT / "shader-evidence/followup-offline.json"
+        if not receipt_path.is_file():
+            self.skipTest("deliverables/feature-audit archived from master")
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         captured = {entry["fixture"]: entry for entry in receipt["native"]}
         actual = {manifest.parent.name for manifest in fixture_root.glob("*/horizon-shaders.toml")}
@@ -60,7 +62,10 @@ class AuditSchemaTests(unittest.TestCase):
     def test_official_hdr_receipt_is_the_pinned_windows_run(self):
         from audit_horizon_evidence import OFFICIAL_HDR, PIN
 
-        receipt = json.loads((audit.ROOT / OFFICIAL_HDR).read_text(encoding="utf-8"))
+        hdr_path = audit.ROOT / OFFICIAL_HDR
+        if not hdr_path.is_file():
+            self.skipTest("deliverables/feature-audit archived from master")
+        receipt = json.loads(hdr_path.read_text(encoding="utf-8"))
         self.assertEqual(receipt["source_commit"], PIN)
         self.assertEqual(receipt["request"]["hdr"], "auto")
         self.assertTrue(receipt["monitor"]["system_hdr_active"])

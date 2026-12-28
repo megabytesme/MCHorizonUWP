@@ -1,0 +1,320 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/megabytesme/MCHorizonUWP/blob/master/catalog/engine-contract.schema.json",
+  "title": "Horizon Cross-Platform Engine Contract (v1)",
+  "description": "Shared JSON Schema for engine.json (v1) and releases-v1.json across MCHorizonUWP and MCHorizonWiiU.",
+  "$defs": {
+    "capabilities": {
+      "type": "object",
+      "required": [
+        "content_mods",
+        "wasm_mods",
+        "shader_packs",
+        "baked_native_mods"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "content_mods": {
+          "type": "boolean"
+        },
+        "wasm_mods": {
+          "type": "boolean"
+        },
+        "shader_packs": {
+          "type": "boolean"
+        },
+        "baked_native_mods": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "engine_manifest_v1": {
+      "type": "object",
+      "required": [
+        "contract_version",
+        "launcher_abi_min",
+        "launcher_abi_max",
+        "id",
+        "display_name",
+        "channel",
+        "minecraft_version",
+        "protocol_version",
+        "data_version",
+        "horizon_commit",
+        "resource_schema",
+        "archive_format",
+        "entrypoint",
+        "sha256",
+        "capabilities"
+      ],
+      "properties": {
+        "contract_version": {
+          "const": 1
+        },
+        "launcher_abi_min": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "launcher_abi_max": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "channel": {
+          "type": "string",
+          "enum": [
+            "latest",
+            "legacy-mods",
+            "experimental",
+            "custom"
+          ]
+        },
+        "minecraft_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "data_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "horizon_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{7,40}$"
+        },
+        "resource_schema": {
+          "type": "integer",
+          "const": 7
+        },
+        "archive_format": {
+          "type": "string",
+          "const": "hzdata-v2"
+        },
+        "entrypoint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^(|[0-9a-f]{64})$"
+        },
+        "resources_rel_path": {
+          "type": "string"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capabilities"
+        }
+      }
+    },
+    "releases_v1": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "platform",
+        "launcher",
+        "engines"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "platform": {
+          "type": "string",
+          "enum": [
+            "uwp",
+            "wiiu"
+          ]
+        },
+        "launcher": {
+          "type": "object",
+          "required": [
+            "version",
+            "abi_version",
+            "download_url",
+            "sha256"
+          ],
+          "properties": {
+            "version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "abi_version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "download_url": {
+              "type": "string",
+              "format": "uri"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^(|[0-9a-f]{64})$"
+            },
+            "packages": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "required": [
+                  "download_url",
+                  "sha256"
+                ],
+                "properties": {
+                  "download_url": {
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  },
+                  "size_bytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "engines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "display_name",
+              "channel",
+              "minecraft_version",
+              "protocol_version",
+              "data_version",
+              "horizon_commit",
+              "launcher_abi_min",
+              "launcher_abi_max",
+              "resource_schema",
+              "archive_format",
+              "download_url",
+              "sha256",
+              "capabilities"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$"
+              },
+              "display_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "latest",
+                  "legacy-mods",
+                  "experimental",
+                  "custom"
+                ]
+              },
+              "default": {
+                "type": "boolean"
+              },
+              "minecraft_version": {
+                "type": "string"
+              },
+              "protocol_version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "data_version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "horizon_commit": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{7,40}$"
+              },
+              "launcher_abi_min": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "launcher_abi_max": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "resource_schema": {
+                "type": "integer",
+                "const": 7
+              },
+              "archive_format": {
+                "type": "string",
+                "const": "hzdata-v2"
+              },
+              "package_name": {
+                "type": "string"
+              },
+              "entrypoint": {
+                "type": "string"
+              },
+              "download_url": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^(|[0-9a-f]{64})$"
+              },
+              "size_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "packages": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": [
+                    "download_url",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "download_url": {
+                      "type": "string"
+                    },
+                    "sha256": {
+                      "type": "string"
+                    },
+                    "size_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              },
+              "capabilities": {
+                "$ref": "#/$defs/capabilities"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/engine_manifest_v1"
+    },
+    {
+      "$ref": "#/$defs/releases_v1"
+    }
+  ]
+}

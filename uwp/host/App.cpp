@@ -382,11 +382,13 @@ static Platform::String^ resolve_resources(Platform::String^ local_path,
         CaptureBounds::text(local_path->Data(), local_path->Length(), CaptureBounds::path_units - 32);
     }
     auto has_manifest = [](Platform::String^ candidate) -> bool {
-        auto manifest = Platform::String::Concat(candidate, ref new Platform::String(L"\\horizon-resources.json"));
-        HANDLE h = CreateFile2(manifest->Data(), GENERIC_READ,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                               OPEN_EXISTING, nullptr);
-        if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); return true; }
+        for (const wchar_t* name : { L"\\horizon-data.bin", L"\\horizon-resources.json" }) {
+            auto probe = Platform::String::Concat(candidate, ref new Platform::String(name));
+            HANDLE h = CreateFile2(probe->Data(), GENERIC_READ,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   OPEN_EXISTING, nullptr);
+            if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); return true; }
+        }
         return false;
     };
 #ifdef HORIZON_UWP_DYNAMIC_BRIDGE

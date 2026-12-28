@@ -69,6 +69,7 @@
 #include "../../host/Narrator.h"
 #ifdef HORIZON_UWP_DYNAMIC_BRIDGE
 #include "../../host/BridgeLoader.h"
+#include "LauncherHub.h"
 #endif
 
 using namespace Windows::ApplicationModel::Activation;
@@ -576,6 +577,7 @@ muxc::NavigationView^ navigation;
 muxc::NavigationViewItem^ profile_navigation;
 muxc::NavigationViewItem^ servers_navigation;
 muxc::NavigationViewItem^ saves_navigation;
+muxc::NavigationViewItem^ mods_navigation;
 muxc::NavigationViewItem^ home_navigation;
 Flyout^ profile_flyout;
 bool profile_flyout_open = false;
@@ -686,6 +688,14 @@ bool show_logs = false;
 bool show_news = false;
 bool show_servers = false;
 bool show_saves = false;
+bool show_mods = false;
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+horizon_uwp::hub::ReleasesCatalog hub_catalog = horizon_uwp::hub::builtin_default_catalog();
+bool hub_catalog_fetched = false;
+std::vector<horizon_uwp::hub::CatalogModEntry> hub_mods;
+bool hub_mods_loaded = false;
+std::wstring hub_status_banner;
+#endif
 bool has_winui = false;
 std::atomic<bool> update_checks_enabled{true};
 Platform::String^ update_notice_text;
@@ -3587,6 +3597,85 @@ void refresh() {
         panel->Children->Append(text(L"Worlds and saves", 28));
         panel->Children->Append(text(L"Play or pin a world, or import and export a copy.", 14));
         auto save_rows = ref new StackPanel(); panel->Children->Append(save_rows); refresh_save_list(save_rows);
+    } else if (show_mods && prompt_kind == 0) {
+        panel->Children->Append(text(L"Mods & Shaders", 28));
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+        {
+            const std::wstring active_id = horizon_uwp::bridge::selected_engine_id();
+            const auto* installed = horizon_uwp::bridge::find_installed_engine(active_id);
+            std::wstring commit;
+            horizon_uwp::bridge::EngineCapabilities caps{};
+            if (installed) {
+                commit = installed->horizon_commit;
+                caps = installed->capabilities;
+            } else {
+                for (const auto& ce : hub_catalog.engines) {
+                    if (ce.id == active_id) {
+                        commit = ce.horizon_commit;
+                        caps = ce.capabilities;
+                        break;
+                    }
+                }
+            }
+            panel->Children->Append(text(
+                ref new Platform::String((L"Compatible horizon-mods for Minecraft " + active_id + L" (LocalState\\mods\\" + active_id + L"\\)").c_str()),
+                14));
+            if (!hub_status_banner.empty()) {
+                panel->Children->Append(text(ref new Platform::String(hub_status_banner.c_str()), 14));
+            }
+            panel->Children->Append(action_button(L"Refresh Mods Catalog", ref new RoutedEventHandler(
+                [active_id, commit, caps](Platform::Object^, RoutedEventArgs^) {
+                    hub_status_banner = L"Fetching horizon-rust/horizon-mods catalog...";
+                    refresh();
+                    horizon_uwp::hub::fetch_compatible_mods_async(active_id, commit, caps,
+                        [](std::vector<horizon_uwp::hub::CatalogModEntry> mods) {
+                            if (!dispatcher) return;
+                            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([mods]() {
+                                hub_mods = mods;
+                                hub_mods_loaded = true;
+                                hub_status_banner = L"Loaded " + std::to_wstring(hub_mods.size()) + L" compatible mod(s).";
+                                refresh();
+                            }));
+                        });
+                })));
+            if (!hub_mods_loaded) {
+                hub_mods_loaded = true;
+                horizon_uwp::hub::fetch_compatible_mods_async(active_id, commit, caps,
+                    [](std::vector<horizon_uwp::hub::CatalogModEntry> mods) {
+                        if (!dispatcher) return;
+                        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([mods]() {
+                            hub_mods = mods;
+                            refresh();
+                        }));
+                    });
+            }
+            if (hub_mods.empty()) {
+                panel->Children->Append(text(L"No catalog mods loaded yet (click Refresh Mods Catalog, or drop .hmod files into LocalState\\mods\\" + ref new Platform::String(active_id.c_str()) + L"\\).", 14));
+            }
+            for (size_t i = 0; i < hub_mods.size(); ++i) {
+                const auto mod = hub_mods[i];
+                auto mod_card = ref new StackPanel();
+                mod_card->Children->Append(text(ref new Platform::String((mod.name + L" v" + mod.version).c_str()), 18));
+                mod_card->Children->Append(text(ref new Platform::String((L"Type: " + mod.kind + (mod.installed ? L" (Installed)" : L"")).c_str()), 14));
+                if (!mod.installed) {
+                    mod_card->Children->Append(action_button(L"Install", ref new RoutedEventHandler(
+                        [active_id, mod](Platform::Object^, RoutedEventArgs^) {
+                            horizon_uwp::hub::install_mod_async(active_id, mod, [](std::wstring status) {
+                                if (!dispatcher) return;
+                                dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status]() {
+                                    hub_status_banner = status;
+                                    hub_mods_loaded = false;
+                                    refresh();
+                                }));
+                            });
+                        })));
+                }
+                panel->Children->Append(card(mod_card));
+            }
+        }
+#else
+        panel->Children->Append(text(L"Drop .hmod files into LocalState\\mods\\.", 14));
+#endif
     } else if (show_logs && prompt_kind == 0) {
         panel->Children->Append(text(L"Logs", 28));
         panel->Children->Append(text(L"Latest game log", 18));
@@ -3626,6 +3715,33 @@ void refresh() {
             updates->Children->Append(text(update_notice_text, 14));
             panel->Children->Append(card(updates));
         }
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+        if (!hub_catalog_fetched) {
+            hub_catalog_fetched = true;
+            horizon_uwp::bridge::register_package_catalog_watcher([]() {
+                if (!dispatcher) return;
+                dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() {
+                    hub_status_banner = L"Engine packages refreshed.";
+                    refresh();
+                }));
+            });
+            horizon_uwp::hub::fetch_releases_catalog_async([](horizon_uwp::hub::ReleasesCatalog cat) {
+                if (!dispatcher) return;
+                dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([cat]() {
+                    hub_catalog = cat;
+                    if (cat.from_network && cat.launcher.version != horizon_uwp::hub::kLauncherVersion) {
+                        hub_status_banner = L"Launcher update v" + cat.launcher.version + L" available.";
+                    }
+                    refresh();
+                }));
+            });
+        }
+        if (!hub_status_banner.empty()) {
+            auto hub_card = ref new StackPanel();
+            hub_card->Children->Append(text(ref new Platform::String(hub_status_banner.c_str()), 14));
+            panel->Children->Append(card(hub_card));
+        }
+#endif
         auto renderer_status = text(renderer_known
             ? (renderer_available ? Platform::String::Concat(renderer_label(selected_renderer.load()), L" is ready.")
                 : (renderer_failure ? renderer_failure : L"No compatible renderer was detected."))
@@ -3646,7 +3762,7 @@ void refresh() {
     auto layout = ref new Grid();
     layout->Children->Append(panel);
     scroll->Content = layout;
-    if (!show_settings && !show_servers && !show_saves && !show_logs && !show_news && prompt_kind == 0) {
+    if (!show_settings && !show_servers && !show_saves && !show_mods && !show_logs && !show_news && prompt_kind == 0) {
         auto root = ref new Grid();
         auto body_row = ref new RowDefinition(); body_row->Height = GridLength(1, GridUnitType::Star);
         auto commands_row = ref new RowDefinition(); commands_row->Height = GridLength(1, GridUnitType::Auto);
@@ -3654,10 +3770,135 @@ void refresh() {
         root->Children->Append(scroll);
         auto commands = ref new CommandBar();
         auto start = ref new AppBarButton();
-        start->Label = L"Start game"; start->Icon = ref new SymbolIcon(Symbol::Play);
-        start->IsEnabled = !renderer_known || renderer_available;
         const auto generation = displayed_generation;
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+        {
+            const auto& installed_engines = horizon_uwp::bridge::discover_engines();
+            const std::wstring active_id = horizon_uwp::bridge::selected_engine_id();
+            const auto* active_installed = horizon_uwp::bridge::find_installed_engine(active_id);
+            const horizon_uwp::hub::CatalogEngineEntry* active_catalog = nullptr;
+            for (const auto& ce : hub_catalog.engines) {
+                if (ce.id == active_id) { active_catalog = &ce; break; }
+            }
+
+            // Engine Version Selector Pill immediately to the left of the primary PLAY CTA!
+            std::wstring pill_label = L"Minecraft " + active_id;
+            if (active_id == L"26.4.1" || (active_catalog && active_catalog->channel == L"latest")) {
+                pill_label += L" [Latest]";
+            } else if (active_id == L"26.3" || (active_catalog && active_catalog->channel == L"legacy-mods")) {
+                pill_label += L" [Mod Ecosystem]";
+            }
+            if (!active_installed) {
+                pill_label += L" (Not Installed)";
+            }
+
+            auto pill_btn = ref new Button();
+            pill_btn->Content = ref new Platform::String(pill_label.c_str());
+            pill_btn->Margin = Thickness(12, 6, 8, 6);
+            auto flyout = ref new MenuFlyout();
+            std::vector<std::wstring> seen_ids;
+            auto add_version_item = [&](const std::wstring& id, const std::wstring& label, bool is_installed, bool abi_ok) {
+                for (const auto& s : seen_ids) { if (s == id) return; }
+                seen_ids.push_back(id);
+                auto mi = ref new MenuFlyoutItem();
+                std::wstring full = label;
+                if (!abi_ok) full += L" - Launcher Update Required";
+                else if (is_installed) full += L" (Installed)";
+                else full += L" (Available)";
+                mi->Text = ref new Platform::String(full.c_str());
+                mi->Click += ref new RoutedEventHandler([id](Platform::Object^, RoutedEventArgs^) {
+                    const bool immediate = horizon_uwp::bridge::select_engine_id(id);
+                    hub_mods_loaded = false;
+                    hub_status_banner = immediate
+                        ? (L"Selected Minecraft " + id + L".")
+                        : (L"Selected Minecraft " + id + L". Restart Horizon to switch active engine.");
+                    refresh();
+                });
+                flyout->Items->Append(mi);
+            };
+            for (const auto& eng : installed_engines) {
+                add_version_item(eng.id, eng.display_name, true, eng.abi_compatible);
+            }
+            for (const auto& ce : hub_catalog.engines) {
+                add_version_item(ce.id, ce.display_name, horizon_uwp::bridge::find_installed_engine(ce.id) != nullptr, ce.abi_compatible());
+            }
+            flyout->Items->Append(ref new MenuFlyoutSeparator());
+            auto refresh_item = ref new MenuFlyoutItem();
+            refresh_item->Text = L"Refresh Engines";
+            refresh_item->Click += ref new RoutedEventHandler([](Platform::Object^, RoutedEventArgs^) {
+                horizon_uwp::bridge::refresh_engines();
+                hub_status_banner = L"Refreshed installed engines.";
+                refresh();
+            });
+            flyout->Items->Append(refresh_item);
+            pill_btn->Flyout = flyout;
+            commands->Content = pill_btn;
+
+            const bool abi_ok = active_installed ? active_installed->abi_compatible
+                : (active_catalog ? active_catalog->abi_compatible() : true);
+            const bool assets_ready = active_installed && horizon_uwp::hub::has_prepared_assets_for(active_installed->minecraft_version);
+
+            if (!abi_ok) {
+                start->Label = L"Launcher Update Required";
+                start->Icon = ref new SymbolIcon(Symbol::Important);
+                start->IsEnabled = false;
+            } else if (!active_installed) {
+                start->Label = L"Install Engine";
+                start->Icon = ref new SymbolIcon(Symbol::Download);
+                start->IsEnabled = true;
+                auto catalog_copy = active_catalog ? *active_catalog : horizon_uwp::hub::CatalogEngineEntry{};
+                if (catalog_copy.id.empty()) {
+                    catalog_copy.id = active_id;
+                    catalog_copy.display_name = L"Minecraft " + active_id;
+                }
+                start->Click += ref new RoutedEventHandler([active_id, catalog_copy](Platform::Object^, RoutedEventArgs^) {
+                    if (horizon_uwp::bridge::is_xbox_device()) {
+                        horizon_uwp::hub::show_xbox_supporting_package_dialog(active_id, []() {
+                            if (!dispatcher) return;
+                            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
+                        });
+                    } else {
+                        horizon_uwp::hub::download_and_install_engine_async(catalog_copy, [](std::wstring status) {
+                            if (!dispatcher) return;
+                            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status]() {
+                                hub_status_banner = status;
+                                refresh();
+                            }));
+                        });
+                    }
+                });
+            } else if (!assets_ready) {
+                start->Label = L"Prepare Assets";
+                start->Icon = ref new SymbolIcon(Symbol::Download);
+                start->IsEnabled = true;
+                const std::wstring mc_ver = active_installed->minecraft_version;
+                start->Click += ref new RoutedEventHandler([mc_ver](Platform::Object^, RoutedEventArgs^) {
+                    horizon_uwp::hub::prepare_assets_streaming_async(
+                        mc_ver,
+                        [](std::wstring status) {
+                            if (!dispatcher) return;
+                            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status]() {
+                                hub_status_banner = status;
+                                refresh();
+                            }));
+                        },
+                        [](bool) {
+                            if (!dispatcher) return;
+                            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
+                        });
+                });
+            } else {
+                start->Label = L"PLAY";
+                start->Icon = ref new SymbolIcon(Symbol::Play);
+                start->IsEnabled = !renderer_known || renderer_available;
+                start->Click += ref new RoutedEventHandler([generation](Platform::Object^, RoutedEventArgs^) { choose(1, generation); });
+            }
+        }
+#else
+        start->Label = L"PLAY"; start->Icon = ref new SymbolIcon(Symbol::Play);
+        start->IsEnabled = !renderer_known || renderer_available;
         start->Click += ref new RoutedEventHandler([generation](Platform::Object^, RoutedEventArgs^) { choose(1, generation); });
+#endif
         commands->PrimaryCommands->Append(start);
         Grid::SetRow(commands, 1); root->Children->Append(commands);
         content->Content = root;
@@ -4329,6 +4570,10 @@ protected:
             saves_navigation->Content = L"Worlds"; saves_navigation->Tag = L"saves";
             saves_navigation->Icon = ref new SymbolIcon(Symbol::Folder);
             navigation->MenuItems->Append(saves_navigation);
+            mods_navigation = ref new muxc::NavigationViewItem();
+            mods_navigation->Content = L"Mods"; mods_navigation->Tag = L"mods";
+            mods_navigation->Icon = ref new SymbolIcon(Symbol::Library);
+            navigation->MenuItems->Append(mods_navigation);
             auto logs = ref new muxc::NavigationViewItem();
             logs->Content = L"Logs"; logs->Tag = L"logs"; logs->Icon = ref new SymbolIcon(Symbol::Document);
             navigation->MenuItems->Append(logs);
@@ -4374,7 +4619,7 @@ protected:
                 [](muxc::NavigationView^, muxc::NavigationViewSelectionChangedEventArgs^ args) {
                     if (prompt_kind != 0) return;
                     show_settings = args->IsSettingsSelected;
-                    show_logs = false; show_news = false; show_servers = false; show_saves = false;
+                    show_logs = false; show_news = false; show_servers = false; show_saves = false; show_mods = false;
                     if (!show_settings) {
                         auto item = dynamic_cast<muxc::NavigationViewItem^>(args->SelectedItem);
                         auto tag = item ? dynamic_cast<Platform::String^>(item->Tag) : nullptr;
@@ -4382,6 +4627,7 @@ protected:
                         show_news = tag && tag == L"news";
                         show_servers = tag && tag == L"servers";
                         show_saves = tag && tag == L"saves";
+                        show_mods = tag && tag == L"mods";
                     }
                     refresh();
 #ifndef HORIZON_UWP_SHELL_PROBE

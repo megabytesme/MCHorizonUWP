@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "platform": "uwp",
+  "launcher": {
+    "version": "0.4.0",
+    "abi_version": 1,
+    "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/launcher-v0.4.0/MCHorizonUWP_0.4.0.0_x64.appx",
+    "sha256": "22e9818c5c37b4de66aed2c91d0db610c39635435412e3fd2a32734c74157f30",
+    "packages": {
+      "x64": {
+        "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/launcher-v0.4.0/MCHorizonUWP_0.4.0.0_x64.appx",
+        "sha256": "22e9818c5c37b4de66aed2c91d0db610c39635435412e3fd2a32734c74157f30",
+        "size_bytes": 747902
+      },
+      "arm64": {
+        "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/launcher-v0.4.0/MCHorizonUWP_0.4.0.0_arm64.appx",
+        "sha256": "",
+        "size_bytes": 0
+      },
+      "arm": {
+        "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/launcher-v0.4.0/MCHorizonUWP_0.4.0.0_arm.appx",
+        "sha256": "7df96293b20ca2c26d308bb2acc85691f4e30f931a5998042cf37f50ac15a37e",
+        "size_bytes": 741389
+      }
+    }
+  },
+  "engines": [
+    {
+      "id": "26.4.1",
+      "display_name": "Minecraft 26.4.1",
+      "channel": "latest",
+      "default": true,
+      "minecraft_version": "26.4.1",
+      "protocol_version": 779,
+      "data_version": 5141,
+      "horizon_commit": "02ad9d395e",
+      "launcher_abi_min": 1,
+      "launcher_abi_max": 1,
+      "resource_schema": 7,
+      "archive_format": "hzdata-v2",
+      "package_name": "Horizon.Engine.26-4-1",
+      "entrypoint": "horizon_uwp_game_bridge.dll",
+      "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.4.1/Horizon.Engine.26-4-1_x64.appx",
+      "sha256": "597aac35afc97570ba5c511be51fca8397d96594976e7884f56d492cce61af8c",
+      "size_bytes": 50223629,
+      "packages": {
+        "x64": {
+          "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.4.1/Horizon.Engine.26-4-1_x64.appx",
+          "sha256": "597aac35afc97570ba5c511be51fca8397d96594976e7884f56d492cce61af8c",
+          "size_bytes": 50223629
+        },
+        "arm64": {
+          "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.4.1/Horizon.Engine.26-4-1_arm64.appx",
+          "sha256": "",
+          "size_bytes": 0
+        },
+        "arm": {
+          "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.4.1/Horizon.Engine.26-4-1_arm.appx",
+          "sha256": "952c9fe28727fe60441a14dcf7e64d47e7d15df294fc9148b74c1695f85a6332",
+          "size_bytes": 44341556
+        }
+      },
+      "capabilities": {
+        "content_mods": true,
+        "wasm_mods": true,
+        "shader_packs": true,
+        "baked_native_mods": []
+      }
+    },
+    {
+      "id": "26.3",
+      "display_name": "Minecraft 26.3 (Mod Ecosystem)",
+      "channel": "legacy-mods",
+      "default": false,
+      "minecraft_version": "26.3",
+      "protocol_version": 777,
+      "data_version": 5023,
+      "horizon_commit": "c666da0ce8",
+      "launcher_abi_min": 1,
+      "launcher_abi_max": 1,
+      "resource_schema": 7,
+      "archive_format": "hzdata-v2",
+      "package_name": "Horizon.Engine.26-3",
+      "entrypoint": "horizon_uwp_game_bridge.dll",
+      "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.3/Horizon.Engine.26-3_x64.appx",
+      "sha256": "e86443449cd4d115e479e587d488ee323b15d3bc0593d342dd72999b8bc46b69",
+      "size_bytes": 56924545,
+      "packages": {
+        "x64": {
+          "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.3/Horizon.Engine.26-3_x64.appx",
+          "sha256": "e86443449cd4d115e479e587d488ee323b15d3bc0593d342dd72999b8bc46b69",
+          "size_bytes": 56924545
+        },
+        "arm64": {
+          "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.3/Horizon.Engine.26-3_arm64.appx",
+          "sha256": "",
+          "size_bytes": 0
+        },
+        "arm": {
+          "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.3/Horizon.Engine.26-3_arm.appx",
+          "sha256": "65d232eab2aaa7ea53c511f8d79a8c3e6796312c8f93545b8f8b5843974533b0",
+          "size_bytes": 42574553
+        }
+      },
+      "capabilities": {
+        "content_mods": true,
+        "wasm_mods": true,
+        "shader_packs": true,
+        "baked_native_mods": []
+      }
+    }
+  ]
+}
