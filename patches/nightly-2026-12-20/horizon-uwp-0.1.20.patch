@@ -4218,7 +4218,7 @@ index b55eb6a396..89ddd64778 100644
          } else {
              log::error!(
 diff --git a/crates/horizon-client-render/src/dynamic_resolution.rs b/crates/horizon-client-render/src/dynamic_resolution.rs
-index 49f6032063..c978233671 100644
+index 49f6032063..f0afb8a02d 100644
 --- a/crates/horizon-client-render/src/dynamic_resolution.rs
 +++ b/crates/horizon-client-render/src/dynamic_resolution.rs
 @@ -14,8 +14,9 @@
@@ -4233,7 +4233,21 @@ index 49f6032063..c978233671 100644
  
  /// How fast the scale follows the frame.
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-@@ -57,6 +58,37 @@ const DOWN_ABOVE: f32 = 1.05;
+@@ -51,12 +52,51 @@ impl Pace {
+     }
+ }
+ 
++/// Upper ceiling for automatic Dynamic Resolution scaling (85% on 32-bit ARM UWP QHD displays,
++/// 100% elsewhere). Users who explicitly raise Resolution Scale above this keep their floor.
++const MAX_DYNAMIC_SCALE: u32 = if cfg!(all(target_vendor = "uwp", target_arch = "arm")) {
++    85
++} else {
++    100
++};
++
+ /// The frame is too slow when its GPU time passes the target's frame time by this share.
+ const DOWN_ABOVE: f32 = 1.05;
+ /// A step up is taken when the frame, its cost grown with the pixels, stays under this share.
  const UP_BELOW: f32 = 0.95;
  /// Timed frames a window needs for a verdict (a GPU without timestamps gives none).
  const MIN_TIMED: usize = 8;
@@ -4271,7 +4285,7 @@ index 49f6032063..c978233671 100644
  
  /// The scale in use and what it has measured since the last verdict.
  #[derive(Clone, Debug, Default)]
-@@ -68,6 +100,7 @@ pub struct DynamicResolution {
+@@ -68,6 +108,7 @@ pub struct DynamicResolution {
      since_change_ms: f64,
      /// The scale in use, in percent; `None` until the first change (the floor).
      scale: Option<u32>,
@@ -4279,7 +4293,43 @@ index 49f6032063..c978233671 100644
  }
  
  impl DynamicResolution {
-@@ -150,6 +183,109 @@ impl DynamicResolution {
+@@ -81,9 +122,11 @@ impl DynamicResolution {
+     }
+ 
+     /// The scale in use, in percent, for a Resolution Scale of `floor`: never below it, never
+-    /// above 100% unless the floor itself is (then it is the floor).
++    /// above `MAX_DYNAMIC_SCALE` unless the floor itself is (then it is the floor).
+     pub fn scale(&self, floor: u32) -> u32 {
+-        self.scale.unwrap_or(floor).clamp(floor, floor.max(100))
++        self.scale
++            .unwrap_or(floor)
++            .clamp(floor, floor.max(MAX_DYNAMIC_SCALE))
+     }
+ 
+     /// One frame: its GPU time where its timestamps have arrived, and its whole time, in
+@@ -123,8 +166,8 @@ impl DynamicResolution {
+             self.gpu.clear();
+             std::mem::take(&mut self.frame_times)
+         };
+-        // At or above 100% there is nothing to vary; a change still settling isn't judged yet.
+-        if floor >= 100 || self.since_change_ms < active_pace.settle_ms() {
++        // At or above MAX_DYNAMIC_SCALE there is nothing to vary; a change still settling isn't judged yet.
++        if floor >= MAX_DYNAMIC_SCALE || self.since_change_ms < active_pace.settle_ms() {
+             return None;
+         }
+         let sample = median(timed);
+@@ -132,8 +175,8 @@ impl DynamicResolution {
+         let now = self.scale(floor);
+         let next = if sample > target * DOWN_ABOVE && now > floor {
+             now.saturating_sub(active_pace.step()).max(floor)
+-        } else if has_gpu && now < 100 {
+-            let up = (now + pace.step()).min(100);
++        } else if has_gpu && now < MAX_DYNAMIC_SCALE {
++            let up = (now + pace.step()).min(MAX_DYNAMIC_SCALE);
+             let grown = (up as f32 / now as f32).powi(2);
+             if sample * grown < target * UP_BELOW {
+                 up
+@@ -150,6 +193,109 @@ impl DynamicResolution {
          self.since_change_ms = 0.0;
          Some(next)
      }
@@ -4309,7 +4359,7 @@ index 49f6032063..c978233671 100644
 +        target_fps: u32,
 +    ) -> Option<FramePressureChange> {
 +        let active_ms = cpu_ms + wait_ms;
-+        if floor >= 100
++        if floor >= MAX_DYNAMIC_SCALE
 +            || !cpu_ms.is_finite()
 +            || !wait_ms.is_finite()
 +            || !(0.0..=PRESSURE_STALL_MS).contains(&active_ms)
@@ -4366,7 +4416,7 @@ index 49f6032063..c978233671 100644
 +            p.probe = Some((now, active_ms));
 +            now.saturating_sub(step).max(floor)
 +        } else {
-+            let up = (now + step).min(100);
++            let up = (now + step).min(MAX_DYNAMIC_SCALE);
 +            let grown = (up as f32 / now as f32).powi(2);
 +            if active_ms * grown < target * PRESSURE_UP_BELOW {
 +                up
@@ -4389,7 +4439,7 @@ index 49f6032063..c978233671 100644
  }
  
  fn median(mut values: Vec<f32>) -> f32 {
-@@ -288,4 +424,65 @@ mod tests {
+@@ -288,4 +434,65 @@ mod tests {
          assert!(d.scale(70) < 100);
          assert!(d.scale(70) >= 70);
      }
@@ -13878,7 +13928,7 @@ index a39ed7b065..8998342afa 100644
              };
              pass.set_pipeline(pipeline);
 diff --git a/crates/horizon-client-render/src/graphics.rs b/crates/horizon-client-render/src/graphics.rs
-index f115d44b28..a6afa963b9 100644
+index f115d44b28..a9eb735d1e 100644
 --- a/crates/horizon-client-render/src/graphics.rs
 +++ b/crates/horizon-client-render/src/graphics.rs
 @@ -268,23 +268,27 @@ pub enum GraphicsApi {
@@ -13941,7 +13991,28 @@ index f115d44b28..a6afa963b9 100644
      }
      /// `HORIZON_GRAPHICS_API` (auto, vulkan, dx12 or opengl) if set, else `None`.
      pub fn from_env() -> Option<Self> {
-@@ -1524,7 +1534,15 @@ impl Graphics {
+@@ -1137,9 +1147,17 @@ impl Default for Graphics {
+             workers: 0,
+             parallel_tick: ParallelTickMode::Off,
+             overlay: Overlay::Off,
+-            resolution_scale: 100,
+-            dynamic_resolution: false,
+-            target_fps: 60,
++            resolution_scale: if cfg!(all(target_vendor = "uwp", target_arch = "arm")) {
++                50
++            } else {
++                100
++            },
++            dynamic_resolution: cfg!(all(target_vendor = "uwp", target_arch = "arm")),
++            target_fps: if cfg!(all(target_vendor = "uwp", target_arch = "arm")) {
++                30
++            } else {
++                60
++            },
+             fxaa: false,
+             taa: false,
+             msaa4x: false,
+@@ -1524,7 +1542,15 @@ impl Graphics {
          // raises its server thread). Leaving two idled a core of a 4-thread
          // laptop while a world loaded: a teleport there took ~15% longer. On Apple
          // silicon only the performance cores count (horizon_threads::default_workers).
@@ -13958,7 +14029,7 @@ index f115d44b28..a6afa963b9 100644
      }
      /// The frame cap battery mode adds: 60 in a world, 30 in menus without a
      /// world or while another window has focus.
-@@ -1792,6 +1810,20 @@ mod tests {
+@@ -1792,6 +1818,20 @@ mod tests {
          assert!(!Graphics::default().hdr_held(held));
      }
  
@@ -13979,6 +14050,28 @@ index f115d44b28..a6afa963b9 100644
      #[test]
      fn round_trips() {
          let g = Graphics {
+diff --git a/crates/horizon-client-render/src/graphics_preset.rs b/crates/horizon-client-render/src/graphics_preset.rs
+index 21be68563b..ba0d275926 100644
+--- a/crates/horizon-client-render/src/graphics_preset.rs
++++ b/crates/horizon-client-render/src/graphics_preset.rs
+@@ -161,8 +161,15 @@ pub fn apply_preset(preset: Preset, s: &mut Settings) {
+     g.weather = true;
+     g.animated_textures = true;
+     g.dither_cutout_mips = t.dither_cutout_mips;
+-    g.resolution_scale = t.resolution_scale;
+-    g.dynamic_resolution = false;
++    g.resolution_scale = if cfg!(all(target_vendor = "uwp", target_arch = "arm"))
++        && matches!(preset, Preset::FullPerformance | Preset::Performance)
++    {
++        50
++    } else {
++        t.resolution_scale
++    };
++    g.dynamic_resolution = cfg!(all(target_vendor = "uwp", target_arch = "arm"))
++        && matches!(preset, Preset::FullPerformance | Preset::Performance);
+     g.fxaa = t.fxaa;
+     g.taa = false;
+     g.msaa4x = false;
 diff --git a/crates/horizon-client-render/src/graphics_ui.rs b/crates/horizon-client-render/src/graphics_ui.rs
 index 30b2ea734b..6e7f2babe2 100644
 --- a/crates/horizon-client-render/src/graphics_ui.rs
@@ -24756,6 +24849,26 @@ index 0000000000..0f08b8c24d
 +        output
 +    }
 +}
+diff --git a/crates/horizon-core/src/prepared_files.rs b/crates/horizon-core/src/prepared_files.rs
+index ceede1cf05..4fb897e38c 100644
+--- a/crates/horizon-core/src/prepared_files.rs
++++ b/crates/horizon-core/src/prepared_files.rs
+@@ -227,10 +227,11 @@ impl PreparedFiles {
+         let (written_root, rest) = index.split_at(pad(root_len) as usize);
+         let (source, rest) = rest.split_at(pad(source_len) as usize);
+         let (raw_entries, pool) = rest.split_at(index_len as usize);
+-        if written_root[..root_len as usize]
+-            != *fs::canonicalize(root)?.as_os_str().as_encoded_bytes()
+-            || source[..source_len as usize] != *fs::read(root.join(SOURCE))?
+-        {
++        let root_slice = &written_root[..root_len as usize];
++        let root_ok = root_slice.is_empty()
++            || root_slice == b"portable"
++            || root_slice == fs::canonicalize(root)?.as_os_str().as_encoded_bytes();
++        if !root_ok || source[..source_len as usize] != *fs::read(root.join(SOURCE))? {
+             return Ok(None);
+         }
+         let Ok(names) = std::str::from_utf8(&pool[..pool_len as usize]) else {
 diff --git a/crates/horizon-cosmetics/Cargo.toml b/crates/horizon-cosmetics/Cargo.toml
 index 959ea09b61..03e67a6fd5 100644
 --- a/crates/horizon-cosmetics/Cargo.toml
@@ -26068,7 +26181,7 @@ index 0000000000..a910f35557
 +    }
 +}
 diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/lib.rs
-index 339d8667f7..c2bdc563b9 100644
+index 339d8667f7..cf1c236e11 100644
 --- a/crates/horizon-mod-wasm/src/lib.rs
 +++ b/crates/horizon-mod-wasm/src/lib.rs
 @@ -514,6 +514,12 @@ pub fn load_installed(
@@ -26077,7 +26190,7 @@ index 339d8667f7..c2bdc563b9 100644
      let memory_cap_mib = mod_list.wasm_memory_cap();
 +    #[cfg(target_vendor = "uwp")]
 +    let memory_cap_mib = memory_cap_mib.min(if cfg!(target_pointer_width = "32") {
-+        64
++        32
 +    } else {
 +        128
 +    });
@@ -26085,10 +26198,24 @@ index 339d8667f7..c2bdc563b9 100644
      let packages_timer = load_times::timer(load_times::Phase::Packages);
      let installed: Vec<_> =
 diff --git a/crates/horizon-mod-wasm/src/runtime.rs b/crates/horizon-mod-wasm/src/runtime.rs
-index 0791d6655e..243cef7802 100644
+index 0791d6655e..bf7838e648 100644
 --- a/crates/horizon-mod-wasm/src/runtime.rs
 +++ b/crates/horizon-mod-wasm/src/runtime.rs
-@@ -227,12 +227,26 @@ pub(crate) fn engine_config() -> wasmtime::Config {
+@@ -41,8 +41,12 @@ pub enum CallClass {
+     Callback,
+ }
+ 
+-/// A group's linear memory when none of its mods declares one (`wasm_memory_mib`): 1 GiB.
++/// A group's linear memory when none of its mods declares one (`wasm_memory_mib`):
++/// 1 GiB on 64-bit, 32 MiB on 32-bit UWP (Lumia 950 XL: 2 GB VA / 3 GB RAM).
++#[cfg(not(all(target_vendor = "uwp", target_pointer_width = "32")))]
+ pub(crate) const DEFAULT_GROUP_MEMORY_MIB: u32 = 1024;
++#[cfg(all(target_vendor = "uwp", target_pointer_width = "32"))]
++pub(crate) const DEFAULT_GROUP_MEMORY_MIB: u32 = 32;
+ /// What the host copies of a guest's log line, its level byte and length prefix included: the
+ /// rest is dropped, so a guest cannot make the host copy and log its whole memory.
+ const MAX_LOG_INPUT: usize = 5 + 4096;
+@@ -227,12 +231,38 @@ pub(crate) fn engine_config() -> wasmtime::Config {
      let mut config = wasmtime::Config::new();
      without_threads(&mut config);
      config.epoch_interruption(ENGINE_CONFIG.1);
@@ -26106,7 +26233,7 @@ index 0791d6655e..243cef7802 100644
 +            horizon_guest_stack::GUEST_STACK_BYTES + horizon_guest_stack::HOST_HEADROOM,
 +        );
 +    }
-+    #[cfg(target_vendor = "uwp")]
++    #[cfg(all(target_vendor = "uwp", target_pointer_width = "64"))]
 +    {
 +        // The patched Wasmtime selects the host-width Pulley target. Its
 +        // interpreter stack is separate from the thread's native host stack.
@@ -26118,10 +26245,22 @@ index 0791d6655e..243cef7802 100644
 +            .memory_reservation_for_growth(0)
 +            .memory_guard_size(0);
 +    }
++    #[cfg(all(target_vendor = "uwp", target_pointer_width = "32"))]
++    {
++        // Bounded Pulley32 configuration for 32-bit UWP (2 GB virtual address space).
++        config
++            .max_wasm_stack(512 * 1024)
++            .async_stack_size(1024 * 1024)
++            .signals_based_traps(false)
++            .memory_init_cow(false)
++            .memory_reservation(0)
++            .memory_reservation_for_growth(0)
++            .memory_guard_size(0);
++    }
      config
  }
  
-@@ -368,6 +382,10 @@ impl Drop for EpochCallGuard<'_> {
+@@ -368,6 +398,10 @@ impl Drop for EpochCallGuard<'_> {
          }
      }
  }
@@ -26132,7 +26271,16 @@ index 0791d6655e..243cef7802 100644
  
  pub(crate) fn engine() -> wasmtime::Result<Engine> {
      let config = engine_config();
-@@ -1355,7 +1373,7 @@ impl WasmMod {
+@@ -1134,7 +1168,7 @@ impl WasmMod {
+         members: &[Member<'_>],
+         cache: Option<&crate::module_cache::ModuleCache>,
+     ) -> Result<Vec<Self>, Refusal> {
+-        horizon_guest_stack::check_current().map_err(|error| Refusal::Runtime(error.into()))?;
++        check_guest_stack().map_err(|error| Refusal::Runtime(error.into()))?;
+         std::sync::LazyLock::force(&EXPORT_NAMES);
+         std::sync::LazyLock::force(&OUTSIDE_GUEST);
+         let group: Vec<_> = members
+@@ -1355,7 +1389,7 @@ impl WasmMod {
              note(why.clone());
              return Ok(CallOutcome::Failed(why));
          }
@@ -162119,10 +162267,10 @@ index 0000000000..45b6dedf8c
 +}
 diff --git a/uwp/game-bridge/Cargo.lock b/uwp/game-bridge/Cargo.lock
 new file mode 100644
-index 0000000000..607c2b389d
+index 0000000000..7f15d2a68c
 --- /dev/null
 +++ b/uwp/game-bridge/Cargo.lock
-@@ -0,0 +1,6406 @@
+@@ -0,0 +1,6404 @@
 +# This file is automatically @generated by Cargo.
 +# It is not intended for manual editing.
 +version = 4
@@ -162489,7 +162637,7 @@ index 0000000000..607c2b389d
 + "maybe-owned",
 + "rustix 1.1.6",
 + "rustix-linux-procfs",
-+ "windows-sys 0.52.0",
++ "windows-sys 0.59.0",
 + "winx",
 +]
 +
@@ -167395,8 +167543,6 @@ index 0000000000..607c2b389d
 +[[package]]
 +name = "wasmtime"
 +version = "50.0.2"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "9e32e3ce9a15d2ddedfeae38437a4fe52ed9c59ac878e3131e5a840068faf44e"
 +dependencies = [
 + "addr2line",
 + "async-trait",
@@ -168708,10 +168854,10 @@ index 0000000000..b810963cfb
 +}
 diff --git a/uwp/game-bridge/src/lib.rs b/uwp/game-bridge/src/lib.rs
 new file mode 100644
-index 0000000000..e05ab9e829
+index 0000000000..875b2e0eef
 --- /dev/null
 +++ b/uwp/game-bridge/src/lib.rs
-@@ -0,0 +1,1415 @@
+@@ -0,0 +1,1420 @@
 +//! C ABI for embedding the actual Horizon game loop in a UWP host.
 +
 +#[cfg(all(target_vendor = "uwp", feature = "mcp"))]
@@ -170061,10 +170207,15 @@ index 0000000000..e05ab9e829
 +        #[cfg(feature = "mcp")]
 +        let preparation = mcp::preparation::Scope::capture();
 +        // The outer WinRT pool worker has no stack reservation guarantee.
++        // 32-bit UWP uses Pulley32 (separate interpreter stack) and only needs 8 MiB host headroom.
++        #[cfg(target_pointer_width = "32")]
++        const GAME_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
++        #[cfg(not(target_pointer_width = "32"))]
++        const GAME_THREAD_STACK_BYTES: usize = 140 * 1024 * 1024;
 +        std::thread::scope(|scope| {
 +            std::thread::Builder::new()
 +                .name("Horizon game".into())
-+                .stack_size(140 * 1024 * 1024)
++                .stack_size(GAME_THREAD_STACK_BYTES)
 +                .spawn_scoped(scope, move || {
 +                    #[cfg(feature = "mcp")]
 +                    let _preparation = mcp::preparation::Scope::enter_captured(preparation)
