@@ -14,6 +14,7 @@
 #include <windows.security.cryptography.h>
 #include <windows.security.cryptography.core.h>
 #include <windows.storage.h>
+#include <windows.storage.pickers.h>
 #include <windows.storage.streams.h>
 #include <windows.system.h>
 #include <windows.ui.xaml.controls.h>
@@ -326,15 +327,18 @@ inline bool parse_releases_catalog_json(Platform::String^ raw, ReleasesCatalog& 
 
 inline bool has_prepared_assets_for(const std::wstring& minecraft_version) {
     try {
+        const std::wstring shared = horizon_uwp::bridge::shared_data_root();
+        if (!shared.empty() && file_exists_w(shared + L"\\resources\\" + minecraft_version + L"\\registries.json")) {
+            return true;
+        }
         const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
-        const std::wstring ver_dir = local + L"\\resources\\" + minecraft_version;
-        if (file_exists_w(ver_dir + L"\\horizon-data.bin") || file_exists_w(ver_dir + L"\\horizon-resources.json")) {
+        if (file_exists_w(local + L"\\resources\\" + minecraft_version + L"\\registries.json")) {
             return true;
         }
         if (const auto* info = horizon_uwp::bridge::find_installed_engine(minecraft_version)) {
-            if (!info->resources_dir.empty()) return true;
+            if (!info->resources_dir.empty() && file_exists_w(info->resources_dir + L"\\registries.json")) return true;
         }
-        if (file_exists_w(local + L"\\resources\\horizon-data.bin") || file_exists_w(local + L"\\resources\\horizon-resources.json")) {
+        if (file_exists_w(local + L"\\resources\\registries.json")) {
             return true;
         }
         auto pkg = Windows::ApplicationModel::Package::Current;
@@ -586,6 +590,108 @@ inline void download_and_install_engine_async(
         }, Concurrency::task_continuation_context::use_arbitrary());
 }
 
+inline void copy_storage_folder_recursive(
+    Windows::Storage::StorageFolder^ src,
+    Windows::Storage::StorageFolder^ dst,
+    std::atomic<uint64_t>& files_copied,
+    const std::function<void(std::wstring, uint64_t, uint64_t, bool)>& on_progress,
+    const std::wstring& mc_ver) {
+    auto files = Concurrency::create_task(src->GetFilesAsync()).get();
+    for (unsigned i = 0; i < files->Size; ++i) {
+        auto f = files->GetAt(i);
+        Concurrency::create_task(f->CopyAsync(dst, f->Name, Windows::Storage::NameCollisionOption::ReplaceExisting)).get();
+        uint64_t n = files_copied.fetch_add(1) + 1;
+        if (n % 25 == 0 || n == 1) {
+            on_progress(L"Importing Minecraft " + mc_ver + L" resources (" + std::to_wstring(n) + L" files)...", n, 0, true);
+        }
+    }
+    auto subfolders = Concurrency::create_task(src->GetFoldersAsync()).get();
+    for (unsigned i = 0; i < subfolders->Size; ++i) {
+        auto sub = subfolders->GetAt(i);
+        auto dst_sub = Concurrency::create_task(dst->CreateFolderAsync(
+            sub->Name, Windows::Storage::CreationCollisionOption::OpenIfExists)).get();
+        copy_storage_folder_recursive(sub, dst_sub, files_copied, on_progress, mc_ver);
+    }
+}
+
+inline void show_prepare_assets_dialog(
+    const std::wstring& minecraft_version,
+    std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress,
+    std::function<void(bool)> on_done) {
+    auto dialog = ref new Windows::UI::Xaml::Controls::ContentDialog();
+    dialog->Title = ref new Platform::String((L"Prepare Minecraft " + minecraft_version + L" Resources").c_str());
+    const std::wstring shared_dir = horizon_uwp::bridge::shared_data_root() + L"\\resources\\" + minecraft_version;
+    const std::wstring body =
+        L"Horizon requires vanilla game resources prepared by Horizon.Builder on a PC "
+        L"(containing registries.json, assets/, data/, and parity oracle exports — a raw client.jar alone cannot boot Horizon).\n\n"
+        L"How to prepare:\n"
+        L"1. Run Horizon.Builder on Windows/Linux/macOS for Minecraft " + minecraft_version + L".\n"
+        L"2. Copy the prepared resources folder to this device (Downloads / SD card), then tap Import Prepared Folder below.\n\n"
+        L"Shared destination:\n" + shared_dir;
+    auto tb = ref new Windows::UI::Xaml::Controls::TextBlock();
+    tb->Text = ref new Platform::String(body.c_str());
+    tb->TextWrapping = Windows::UI::Xaml::TextWrapping::Wrap;
+    dialog->Content = tb;
+    dialog->PrimaryButtonText = L"Import Prepared Folder";
+    dialog->SecondaryButtonText = L"Refresh";
+    dialog->CloseButtonText = L"Close";
+    dialog->DefaultButton = Windows::UI::Xaml::Controls::ContentDialogButton::Primary;
+    Concurrency::create_task(dialog->ShowAsync()).then(
+        [minecraft_version, on_progress, on_done](Concurrency::task<Windows::UI::Xaml::Controls::ContentDialogResult> t) {
+            try {
+                auto res = t.get();
+                if (res == Windows::UI::Xaml::Controls::ContentDialogResult::Secondary) {
+                    if (on_done) on_done(has_prepared_assets_for(minecraft_version));
+                    return;
+                }
+                if (res != Windows::UI::Xaml::Controls::ContentDialogResult::Primary) return;
+
+                auto picker = ref new Windows::Storage::Pickers::FolderPicker();
+                picker->SuggestedStartLocation = Windows::Storage::Pickers::PickerLocationId::Downloads;
+                picker->FileTypeFilter->Append(L"*");
+                Concurrency::create_task(picker->PickSingleFolderAsync()).then(
+                    [minecraft_version, on_progress, on_done](Concurrency::task<Windows::Storage::StorageFolder^> ft) {
+                        try {
+                            auto picked = ft.get();
+                            if (!picked) return;
+                            on_progress(L"Validating prepared Minecraft " + minecraft_version + L" resources...", 0, 0, true);
+                            bool has_reg = false;
+                            try {
+                                auto rf = Concurrency::create_task(picked->TryGetItemAsync(L"registries.json")).get();
+                                has_reg = (rf != nullptr);
+                            } catch (...) {}
+                            if (!has_reg) {
+                                on_progress(L"Selected folder is missing registries.json. Please pick a Horizon.Builder prepared resources folder.", 0, 0, false);
+                                if (on_done) on_done(false);
+                                return;
+                            }
+                            Windows::Storage::StorageFolder^ root_folder = nullptr;
+                            try {
+                                root_folder = Windows::Storage::ApplicationData::Current->GetPublisherCacheFolder(L"MCHorizon");
+                            } catch (...) {
+                                root_folder = Windows::Storage::ApplicationData::Current->LocalFolder;
+                            }
+                            auto res_root = Concurrency::create_task(root_folder->CreateFolderAsync(
+                                L"resources", Windows::Storage::CreationCollisionOption::OpenIfExists)).get();
+                            auto ver_folder = Concurrency::create_task(res_root->CreateFolderAsync(
+                                ref new Platform::String(minecraft_version.c_str()),
+                                Windows::Storage::CreationCollisionOption::OpenIfExists)).get();
+                            std::atomic<uint64_t> copied{0};
+                            copy_storage_folder_recursive(picked, ver_folder, copied, on_progress, minecraft_version);
+                            on_progress(L"Imported " + std::to_wstring(copied.load()) + L" resource files for Minecraft " + minecraft_version + L".", copied.load(), copied.load(), false);
+                            if (on_done) on_done(true);
+                        } catch (Platform::Exception^ ex) {
+                            on_progress(L"Resource import failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
+                            if (on_done) on_done(false);
+                        } catch (...) {
+                            on_progress(L"Resource import failed unexpectedly.", 0, 0, false);
+                            if (on_done) on_done(false);
+                        }
+                    }, Concurrency::task_continuation_context::use_arbitrary());
+            } catch (...) {}
+        });
+}
+
 inline void prepare_assets_streaming_async(
     const std::wstring& minecraft_version,
     std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress,
@@ -642,7 +748,7 @@ inline void prepare_assets_streaming_async(
                                 .then([minecraft_version, client_sha1, expected_size, on_progress, on_done](Concurrency::task<Windows::Storage::Streams::IInputStream^> st) {
                                     try {
                                         auto stream = st.get();
-                                        const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
+                                        const std::wstring local = horizon_uwp::bridge::shared_data_root();
                                         const std::wstring res_root = local + L"\\resources";
                                         const std::wstring ver_dir = res_root + L"\\" + minecraft_version;
                                         CreateDirectoryW(res_root.c_str(), nullptr);
@@ -769,7 +875,7 @@ inline void fetch_compatible_mods_async(
                 Windows::Data::Json::JsonObject^ root = nullptr;
                 if (Windows::Data::Json::JsonObject::TryParse(body, &root) && root && root->HasKey(L"projects")) {
                     auto projects = root->GetNamedArray(L"projects");
-                    const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
+                    const std::wstring local = horizon_uwp::bridge::shared_data_root();
                     const std::wstring mods_dir = local + L"\\mods\\" + engine_id;
                     const std::wstring shaders_dir = local + L"\\shaderpacks";
                     for (unsigned i = 0; i < projects->Size && mods.size() < 200; ++i) {
@@ -855,7 +961,7 @@ inline void install_mod_async(
                     on_status(L"SHA-256 verification failed for " + mod.name + L" (download rejected).");
                     return;
                 }
-                const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
+                const std::wstring local = horizon_uwp::bridge::shared_data_root();
                 const bool is_shader = (mod.kind == L"shader" || mod.kind == L"shader-pack" || mod.kind == L"shaderpack");
                 std::wstring dest_dir = is_shader ? (local + L"\\shaderpacks") : (local + L"\\mods");
                 CreateDirectoryW(dest_dir.c_str(), nullptr);

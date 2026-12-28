@@ -633,7 +633,55 @@ bool renderer_known = false;
 bool renderer_available = false;
 bool renderer_availability[kRendererCount] = {};
 std::atomic<unsigned> selected_renderer{0};
+std::wstring selected_d3d11_fl = L"auto";
 Platform::String^ renderer_failure;
+
+void apply_d3d11_feature_level_env(const std::wstring& fl) {
+    selected_d3d11_fl = fl.empty() ? L"auto" : fl;
+    if (selected_d3d11_fl == L"auto") {
+        _wputenv_s(L"HORIZON_DX11_FEATURE_LEVEL", L"");
+        _wputenv_s(L"WGPU_DX11_FEATURE_LEVEL", L"");
+    } else {
+        _wputenv_s(L"HORIZON_DX11_FEATURE_LEVEL", selected_d3d11_fl.c_str());
+        _wputenv_s(L"WGPU_DX11_FEATURE_LEVEL", selected_d3d11_fl.c_str());
+    }
+}
+
+void save_shared_setting_text(const wchar_t* filename, const std::wstring& value) {
+    try {
+        const std::wstring root = horizon_uwp::bridge::shared_data_root();
+        if (root.empty()) return;
+        const std::wstring path = root + L"\\" + filename;
+        HANDLE h = CreateFile2(path.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            std::string utf8;
+            for (wchar_t ch : value) if (ch < 128) utf8.push_back(static_cast<char>(ch));
+            DWORD wr = 0;
+            WriteFile(h, utf8.data(), static_cast<DWORD>(utf8.size()), &wr, nullptr);
+            CloseHandle(h);
+        }
+    } catch (...) {}
+}
+
+std::wstring load_shared_setting_text(const wchar_t* filename) {
+    try {
+        const std::wstring root = horizon_uwp::bridge::shared_data_root();
+        if (root.empty()) return {};
+        const std::wstring path = root + L"\\" + filename;
+        HANDLE h = CreateFile2(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return {};
+        char buf[64] = {};
+        DWORD rd = 0;
+        const BOOL ok = ReadFile(h, buf, sizeof(buf) - 1, &rd, nullptr);
+        CloseHandle(h);
+        if (!ok || rd == 0) return {};
+        std::wstring out;
+        for (DWORD i = 0; i < rd; ++i) {
+            if (buf[i] != '\r' && buf[i] != '\n' && buf[i] != ' ') out.push_back(static_cast<wchar_t>(buf[i]));
+        }
+        return out;
+    } catch (...) { return {}; }
+}
 TextBlock^ renderer_status;
 #ifdef HORIZON_UWP_TOUCH_MOD
 std::mutex gyro_settings_mutex;
@@ -1589,6 +1637,26 @@ void load_server_entries() {
     server_entries.clear();
     try {
         auto values = ApplicationData::Current->LocalSettings->Values;
+        {
+            std::wstring saved_fl = load_shared_setting_text(L"d3d11-feature-level.txt");
+            if (saved_fl.empty() && values->HasKey(L"d3d11-feature-level")) {
+                try {
+                    auto fl_str = dynamic_cast<Platform::String^>(values->Lookup(L"d3d11-feature-level"));
+                    if (fl_str && fl_str->Length() > 0) saved_fl = fl_str->Data();
+                } catch (...) {}
+            }
+            apply_d3d11_feature_level_env(saved_fl.empty() ? L"auto" : saved_fl);
+            const std::wstring shared_rend = load_shared_setting_text(L"game-renderer.txt");
+            if (!shared_rend.empty()) {
+                try {
+                    const unsigned r = static_cast<unsigned>(std::stoul(shared_rend));
+                    if (r < kRendererCount) {
+                        selected_renderer.store(r, std::memory_order_release);
+                        values->Insert(L"game-renderer", PropertyValue::CreateUInt32(r));
+                    }
+                } catch (...) {}
+            }
+        }
         auto local = ApplicationData::Current->LocalFolder->Path;
         auto game_path = Platform::String::Concat(local, L"\\game");
         const auto* wide_path = reinterpret_cast<const uint16_t*>(game_path->Data());
@@ -3526,8 +3594,46 @@ void refresh() {
         if (selected_index < 0) selected_index = 0;
         renderers->SelectedIndex = selected_index;
         launch_card->Children->Append(renderers);
+
+        // Advanced Direct3D 11 Feature Level selector — visible ONLY when a D3D11 renderer (0 or 3) is active.
+        auto d3d11_fl_box = ref new ComboBox();
+        d3d11_fl_box->Header = L"Advanced: Direct3D 11 Feature Level";
+        d3d11_fl_box->Margin = Thickness(0, 8, 0, 0);
+        struct FlOption { const wchar_t* tag; const wchar_t* label; };
+        const FlOption fl_options[] = {
+            { L"auto", L"Auto (Device Default)" },
+            { L"11_1", L"Feature Level 11_1" },
+            { L"11_0", L"Feature Level 11_0" },
+            { L"10_1", L"Feature Level 10_1" },
+            { L"10_0", L"Feature Level 10_0" },
+            { L"9_3",  L"Feature Level 9_3" },
+            { L"9_1",  L"Feature Level 9_1 (Legacy Mobile)" },
+        };
+        int fl_sel = 0;
+        for (size_t fi = 0; fi < _countof(fl_options); ++fi) {
+            auto fitem = ref new ComboBoxItem();
+            fitem->Content = ref new Platform::String(fl_options[fi].label);
+            fitem->Tag = ref new Platform::String(fl_options[fi].tag);
+            if (selected_d3d11_fl == fl_options[fi].tag) fl_sel = static_cast<int>(fi);
+            d3d11_fl_box->Items->Append(fitem);
+        }
+        d3d11_fl_box->SelectedIndex = fl_sel;
+        const unsigned cur_rend = selected_renderer.load(std::memory_order_acquire);
+        d3d11_fl_box->Visibility = (cur_rend == 0 || cur_rend == 3) ? Visibility::Visible : Visibility::Collapsed;
+        d3d11_fl_box->SelectionChanged += ref new SelectionChangedEventHandler(
+            [d3d11_fl_box](Platform::Object^, SelectionChangedEventArgs^) {
+                auto fitem = dynamic_cast<ComboBoxItem^>(d3d11_fl_box->SelectedItem);
+                auto ftag = fitem ? dynamic_cast<Platform::String^>(fitem->Tag) : nullptr;
+                if (!ftag) return;
+                const std::wstring fl_val(ftag->Data());
+                apply_d3d11_feature_level_env(fl_val);
+                ApplicationData::Current->LocalSettings->Values->Insert(L"d3d11-feature-level", ftag);
+                save_shared_setting_text(L"d3d11-feature-level.txt", fl_val);
+            });
+        launch_card->Children->Append(d3d11_fl_box);
+
         renderers->SelectionChanged += ref new SelectionChangedEventHandler(
-            [renderers](Platform::Object^, SelectionChangedEventArgs^) {
+            [renderers, d3d11_fl_box](Platform::Object^, SelectionChangedEventArgs^) {
                 auto item = dynamic_cast<ComboBoxItem^>(renderers->SelectedItem);
                 if (!item || !item->Tag) return;
                 const unsigned id = safe_cast<IPropertyValue^>(item->Tag)->GetUInt32();
@@ -3535,6 +3641,8 @@ void refresh() {
                 selected_renderer.store(id, std::memory_order_release);
                 renderer_available = true;
                 ApplicationData::Current->LocalSettings->Values->Insert(L"game-renderer", PropertyValue::CreateUInt32(id));
+                save_shared_setting_text(L"game-renderer.txt", std::to_wstring(id));
+                d3d11_fl_box->Visibility = (id == 0 || id == 3) ? Visibility::Visible : Visibility::Collapsed;
                 if (renderer_status) renderer_status->Text = Platform::String::Concat(renderer_label(id), L" passed this device's graphics check.");
             });
         renderer_status = text(renderer_known
@@ -4464,8 +4572,8 @@ void refresh() {
                 start->IsEnabled = true;
                 const std::wstring mc_ver = active_installed->minecraft_version;
                 start->Click += ref new RoutedEventHandler([mc_ver](Platform::Object^, RoutedEventArgs^) {
-                    hub_download_title = L"Preparing Minecraft " + mc_ver + L" Assets";
-                    horizon_uwp::hub::prepare_assets_streaming_async(
+                    hub_download_title = L"Importing Minecraft " + mc_ver + L" Resources";
+                    horizon_uwp::hub::show_prepare_assets_dialog(
                         mc_ver,
                         [](std::wstring status, uint64_t received, uint64_t total, bool active) {
                             if (!dispatcher) return;
@@ -5053,6 +5161,26 @@ protected:
         ui_settings = ref new UISettings();
         accessibility = ref new AccessibilitySettings();
         auto values = ApplicationData::Current->LocalSettings->Values;
+        {
+            std::wstring saved_fl = load_shared_setting_text(L"d3d11-feature-level.txt");
+            if (saved_fl.empty() && values->HasKey(L"d3d11-feature-level")) {
+                try {
+                    auto fl_str = dynamic_cast<Platform::String^>(values->Lookup(L"d3d11-feature-level"));
+                    if (fl_str && fl_str->Length() > 0) saved_fl = fl_str->Data();
+                } catch (...) {}
+            }
+            apply_d3d11_feature_level_env(saved_fl.empty() ? L"auto" : saved_fl);
+            const std::wstring shared_rend = load_shared_setting_text(L"game-renderer.txt");
+            if (!shared_rend.empty()) {
+                try {
+                    const unsigned r = static_cast<unsigned>(std::stoul(shared_rend));
+                    if (r < kRendererCount) {
+                        selected_renderer.store(r, std::memory_order_release);
+                        values->Insert(L"game-renderer", PropertyValue::CreateUInt32(r));
+                    }
+                } catch (...) {}
+            }
+        }
         if (values->HasKey(L"update-check-enabled")) {
             try { update_checks_enabled.store(safe_cast<IPropertyValue^>(values->Lookup(L"update-check-enabled"))->GetBoolean(), std::memory_order_release); }
             catch (Platform::Exception^) { update_checks_enabled.store(true, std::memory_order_release); }
@@ -5433,6 +5561,7 @@ protected:
         if (!horizon_uwp::bridge::has_local_bridge()) {
             horizon_uwp_trace_shell_event("ShellOnly launcher mode: skipping bridge renderer probes (engines run in Optional Engine Packages)");
             renderer_availability[0] = true;
+            renderer_availability[3] = true;
 #ifdef HORIZON_UWP_DX12
             renderer_availability[2] = true;
 #endif

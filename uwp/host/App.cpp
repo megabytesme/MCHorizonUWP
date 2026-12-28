@@ -382,18 +382,24 @@ static Platform::String^ resolve_resources(Platform::String^ local_path,
         CaptureBounds::text(local_path->Data(), local_path->Length(), CaptureBounds::path_units - 32);
     }
     auto has_manifest = [](Platform::String^ candidate) -> bool {
-        for (const wchar_t* name : { L"\\horizon-data.bin", L"\\horizon-resources.json" }) {
-            auto probe = Platform::String::Concat(candidate, ref new Platform::String(name));
-            HANDLE h = CreateFile2(probe->Data(), GENERIC_READ,
-                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                   OPEN_EXISTING, nullptr);
-            if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); return true; }
-        }
+        // Real Horizon prepared resources always contain registries.json (exported by Horizon.Builder).
+        auto reg = Platform::String::Concat(candidate, ref new Platform::String(L"\\registries.json"));
+        HANDLE h = CreateFile2(reg->Data(), GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               OPEN_EXISTING, nullptr);
+        if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); return true; }
         return false;
     };
 #ifdef HORIZON_UWP_DYNAMIC_BRIDGE
     const std::wstring active_ver = horizon_uwp::bridge::selected_engine_id();
+    const std::wstring shared_root = horizon_uwp::bridge::shared_data_root();
     if (!active_ver.empty() && active_ver != L"default") {
+        // 0. Shared PublisherCacheFolder("MCHorizon")\resources\<ver>
+        if (!shared_root.empty()) {
+            auto ver_shared = ref new Platform::String((shared_root + L"\\resources\\" + active_ver).c_str());
+            if (has_manifest(ver_shared)) return ver_shared;
+        }
+
         // 1. Version-specific LocalState\resources\<ver>
         auto ver_local = Platform::String::Concat(
             local_path, ref new Platform::String((L"\\resources\\" + active_ver).c_str()));
@@ -1259,7 +1265,14 @@ static void run_game_in_primary_view() {
         if(scoped_play)play=std::make_shared<ScopedPlayLifetime>();
 #endif
         require_play();
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+        const std::wstring shared_base = horizon_uwp::bridge::shared_data_root();
+        auto local_path = !shared_base.empty()
+            ? ref new Platform::String(shared_base.c_str())
+            : Windows::Storage::ApplicationData::Current->LocalFolder->Path;
+#else
         auto local_path = Windows::Storage::ApplicationData::Current->LocalFolder->Path;
+#endif
         auto resources = resolve_resources(local_path);
         auto game = Platform::String::Concat(local_path, ref new Platform::String(L"\\game"));
         const unsigned renderer = static_cast<unsigned>(horizon_uwp_page_selected_renderer());
