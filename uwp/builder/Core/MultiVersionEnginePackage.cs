@@ -217,7 +217,7 @@ public static class MultiVersionEnginePackage
         var identity = EngineFrameworkIdentity(cleanVer);
         var sb = new StringBuilder();
         sb.AppendLine(@"<?xml version=""1.0"" encoding=""utf-8""?>");
-        sb.AppendLine(@"<Package xmlns=""http://schemas.microsoft.com/appx/manifest/foundation/windows10"" xmlns:uap3=""http://schemas.microsoft.com/appx/manifest/uap/windows10/3"" IgnorableNamespaces=""uap3"">");
+        sb.AppendLine(@"<Package xmlns=""http://schemas.microsoft.com/appx/manifest/foundation/windows10"" xmlns:uap=""http://schemas.microsoft.com/appx/manifest/uap/windows10"" xmlns:uap3=""http://schemas.microsoft.com/appx/manifest/uap/windows10/3"" IgnorableNamespaces=""uap uap3"">");
         sb.AppendLine($@"  <Identity Name=""{identity}"" Publisher=""{publisher}"" Version=""{packageVersion}"" ProcessorArchitecture=""{architecture}"" />");
         sb.AppendLine(@"  <Properties>");
         sb.AppendLine($@"    <DisplayName>Horizon Engine {cleanVer}</DisplayName>");
@@ -229,6 +229,11 @@ public static class MultiVersionEnginePackage
         sb.AppendLine($@"    <uap3:MainPackageDependency Name=""{mainPackageName}"" />");
         sb.AppendLine(@"  </Dependencies>");
         sb.AppendLine(@"  <Resources><Resource Language=""en-us"" /></Resources>");
+        sb.AppendLine(@"  <Applications>");
+        sb.AppendLine(@"    <Application Id=""Engine"">");
+        sb.AppendLine($@"      <uap:VisualElements DisplayName=""Horizon Engine {cleanVer}"" Description=""Horizon Engine {cleanVer}"" BackgroundColor=""transparent"" Square150x150Logo=""Assets\Square150x150Logo.png"" Square44x44Logo=""Assets\Square44x44Logo.png"" AppListEntry=""none"" />");
+        sb.AppendLine(@"    </Application>");
+        sb.AppendLine(@"  </Applications>");
         sb.AppendLine(@"</Package>");
         return sb.ToString();
     }

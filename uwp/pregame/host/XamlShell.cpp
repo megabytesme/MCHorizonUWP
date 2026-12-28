@@ -3942,31 +3942,45 @@ void refresh() {
                             dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
                         });
                     } else {
-                        horizon_uwp::hub::download_and_install_engine_async(catalog_copy, [](std::wstring status, uint64_t received, uint64_t total, bool active) {
-                            if (!dispatcher) return;
-                            dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status, received, total, active]() {
-                                const bool was_active = hub_progress_active;
-                                hub_status_banner = status;
-                                hub_progress_active = active;
-                                hub_progress_received = received;
-                                hub_progress_total = total;
-                                if (was_active == active && hub_status_text_block && (!active || hub_progress_bar)) {
-                                    hub_status_text_block->Text = ref new Platform::String(status.c_str());
-                                    if (hub_progress_bar) {
-                                        if (total > 0) {
-                                            hub_progress_bar->IsIndeterminate = false;
-                                            double pct = (static_cast<double>(received) * 100.0) / static_cast<double>(total);
-                                            if (pct > 100.0) pct = 100.0;
-                                            hub_progress_bar->Value = pct;
-                                        } else {
-                                            hub_progress_bar->IsIndeterminate = true;
+                        horizon_uwp::hub::download_and_install_engine_async(
+                            catalog_copy,
+                            [](std::wstring status, uint64_t received, uint64_t total, bool active) {
+                                if (!dispatcher) return;
+                                dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status, received, total, active]() {
+                                    const bool was_active = hub_progress_active;
+                                    hub_status_banner = status;
+                                    hub_progress_active = active;
+                                    hub_progress_received = received;
+                                    hub_progress_total = total;
+                                    if (was_active == active && hub_status_text_block && (!active || hub_progress_bar)) {
+                                        hub_status_text_block->Text = ref new Platform::String(status.c_str());
+                                        if (hub_progress_bar) {
+                                            if (total > 0) {
+                                                hub_progress_bar->IsIndeterminate = false;
+                                                double pct = (static_cast<double>(received) * 100.0) / static_cast<double>(total);
+                                                if (pct > 100.0) pct = 100.0;
+                                                hub_progress_bar->Value = pct;
+                                            } else {
+                                                hub_progress_bar->IsIndeterminate = true;
+                                            }
                                         }
+                                    } else {
+                                        refresh();
                                     }
-                                } else {
-                                    refresh();
-                                }
-                            }));
-                        });
+                                }));
+                            },
+                            [active_id, catalog_copy]() {
+                                if (!dispatcher) return;
+                                dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([active_id, catalog_copy]() {
+                                    std::wstring cid = active_id;
+                                    for (wchar_t& ch : cid) { if (ch == L'.') ch = L'-'; }
+                                    const std::wstring appx = L"Horizon.Engine." + cid + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
+                                    horizon_uwp::hub::show_device_portal_install_dialog(active_id, appx, catalog_copy.download_url, false, []() {
+                                        if (!dispatcher) return;
+                                        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
+                                    });
+                                }));
+                            });
                     }
                 });
             } else if (!assets_ready) {

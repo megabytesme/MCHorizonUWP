@@ -91,13 +91,16 @@ Set-Content -Path (Join-Path $engineStageDir 'engine.json') -Value $engineJson -
 
 $brandAssets = Join-Path $hostDir 'Assets'
 Copy-Item -LiteralPath (Join-Path $brandAssets 'StoreLogo.png') -Destination (Join-Path $stage 'Assets\StoreLogo.png') -Force
+Copy-Item -LiteralPath (Join-Path $brandAssets 'Square150x150Logo.png') -Destination (Join-Path $stage 'Assets\Square150x150Logo.png') -Force
+Copy-Item -LiteralPath (Join-Path $brandAssets 'Square44x44Logo.png') -Destination (Join-Path $stage 'Assets\Square44x44Logo.png') -Force
 
 $appxManifest = @"
 <?xml version="1.0" encoding="utf-8"?>
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
-  IgnorableNamespaces="uap3">
+  IgnorableNamespaces="uap uap3">
   <Identity Name="$pkgIdentity" Publisher="$Publisher" Version="$PackageVersion" ProcessorArchitecture="$Architecture" />
   <Properties>
     <DisplayName>Horizon Engine $EngineId</DisplayName>
@@ -111,6 +114,15 @@ $appxManifest = @"
   <Resources>
     <Resource Language="en-us" />
   </Resources>
+  <Applications>
+    <Application Id="Engine">
+      <uap:VisualElements DisplayName="Horizon Engine $EngineId" Description="Horizon Engine $EngineId"
+                          BackgroundColor="transparent"
+                          Square150x150Logo="Assets\Square150x150Logo.png"
+                          Square44x44Logo="Assets\Square44x44Logo.png"
+                          AppListEntry="none" />
+    </Application>
+  </Applications>
 </Package>
 "@
 Set-Content -Path (Join-Path $stage 'AppxManifest.xml') -Value $appxManifest -Encoding UTF8

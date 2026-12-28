@@ -5,12 +5,12 @@
     "version": "1.0.0",
     "abi_version": 1,
     "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP_1.0.0.0_x64.appx",
-    "sha256": "519db9129e3abfc6d4f4786f0444bf8fffe810afff61a8e8c5f38d73d6b2c8c3",
+    "sha256": "0ad2aface5e5322ce65f69cbeae69f742a47f4d4a347b1badc4bec8553fbb4e1",
     "packages": {
       "x64": {
         "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP_1.0.0.0_x64.appx",
-        "sha256": "519db9129e3abfc6d4f4786f0444bf8fffe810afff61a8e8c5f38d73d6b2c8c3",
-        "size_bytes": 756882
+        "sha256": "0ad2aface5e5322ce65f69cbeae69f742a47f4d4a347b1badc4bec8553fbb4e1",
+        "size_bytes": 762162
       },
       "arm64": {
         "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP_1.0.0.0_arm64.appx",
@@ -19,8 +19,8 @@
       },
       "arm": {
         "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP_1.0.0.0_arm.appx",
-        "sha256": "4ceabc4321048bfd3ca449d54256e7f199f4d53e83d34c3359679279cbe0b2c2",
-        "size_bytes": 101367016
+        "sha256": "922ff7af4a4352d71fa4b144c677155efaa1a688e84fb2094979a9734f028f7d",
+        "size_bytes": 759008
       }
     }
   },
@@ -41,13 +41,13 @@
       "package_name": "Horizon.Engine.26-4-1",
       "entrypoint": "horizon_uwp_game_bridge.dll",
       "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/Horizon.Engine.26-4-1_x64.appx",
-      "sha256": "99d983458dcd2473c746c146f26feb017ce5f7da0c001547264422d0ebe7b50c",
-      "size_bytes": 58939969,
+      "sha256": "184c7398600c07201f4d747e3d41f89a0b6366be0e49ebd2557b8128ab1ab369",
+      "size_bytes": 58941914,
       "packages": {
         "x64": {
           "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/Horizon.Engine.26-4-1_x64.appx",
-          "sha256": "99d983458dcd2473c746c146f26feb017ce5f7da0c001547264422d0ebe7b50c",
-          "size_bytes": 58939969
+          "sha256": "184c7398600c07201f4d747e3d41f89a0b6366be0e49ebd2557b8128ab1ab369",
+          "size_bytes": 58941914
         },
         "arm64": {
           "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/Horizon.Engine.26-4-1_arm64.appx",
@@ -56,8 +56,8 @@
         },
         "arm": {
           "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/Horizon.Engine.26-4-1_arm.appx",
-          "sha256": "d28054b7715eda7232ef3602d09475068e3a11f0459cb37e34d3f466ba02b44a",
-          "size_bytes": 51527996
+          "sha256": "0b41613d49c35aeda53c8ba807a6238972df20a5fd274761d2613826baa5743e",
+          "size_bytes": 51529948
         }
       },
       "capabilities": {
@@ -86,13 +86,13 @@
       "package_name": "Horizon.Engine.26-3",
       "entrypoint": "horizon_uwp_game_bridge.dll",
       "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/Horizon.Engine.26-3_x64.appx",
-      "sha256": "9064bd22bbaddcb759bb4c2acc1065b7ae5812afa44ded15f396b40f4036cd9b",
-      "size_bytes": 56913335,
+      "sha256": "e0f9fd4ca9d241ded3ad28605f488ee8dce3cd8390a7840111faee9e97f96822",
+      "size_bytes": 56915296,
       "packages": {
         "x64": {
           "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/Horizon.Engine.26-3_x64.appx",
-          "sha256": "9064bd22bbaddcb759bb4c2acc1065b7ae5812afa44ded15f396b40f4036cd9b",
-          "size_bytes": 56913335
+          "sha256": "e0f9fd4ca9d241ded3ad28605f488ee8dce3cd8390a7840111faee9e97f96822",
+          "size_bytes": 56915296
         },
         "arm64": {
           "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/Horizon.Engine.26-3_arm64.appx",
@@ -101,8 +101,8 @@
         },
         "arm": {
           "download_url": "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/Horizon.Engine.26-3_arm.appx",
-          "sha256": "297d21ad6595ab2ef60fdc581b40864a85bd1c6a82a9557659cc88e0a1c239c8",
-          "size_bytes": 49546161
+          "sha256": "0869c7a6537dc76044815740d73c717226069eab2776e7b7986007b918412ddf",
+          "size_bytes": 49548128
         }
       },
       "capabilities": {

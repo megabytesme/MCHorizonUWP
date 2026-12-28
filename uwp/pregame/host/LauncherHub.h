@@ -317,21 +317,31 @@ inline void fetch_releases_catalog_async(std::function<void(ReleasesCatalog)> on
     });
 }
 
-inline void show_xbox_supporting_package_dialog(
+inline void show_device_portal_install_dialog(
     const std::wstring& engine_id,
+    const std::wstring& appx_name,
+    const std::wstring& download_url,
+    bool is_xbox,
     std::function<void()> on_refresh) {
-    std::wstring clean_id = engine_id;
-    for (wchar_t& ch : clean_id) { if (ch == L'.') ch = L'-'; }
-    const std::wstring appx_name = L"Horizon.Engine." + clean_id + L"_x64.appx";
-
     auto dialog = ref new Windows::UI::Xaml::Controls::ContentDialog();
-    dialog->Title = ref new Platform::String((L"Install Minecraft " + engine_id + L" Engine on Xbox").c_str());
-    std::wstring body =
-        L"Xbox does not allow in-app package installation.\n\n"
-        L"To install this engine as a supporting Optional Package:\n"
-        L"1. Open Xbox Device Portal in a browser at https://<xbox-ip>:11443\n"
-        L"2. Under My games & apps -> Add, select " + appx_name + L"\n"
-        L"3. Wait for installation to finish, then select Refresh Engines below.";
+    dialog->Title = ref new Platform::String(
+        (L"Install Minecraft " + engine_id + (is_xbox ? L" Engine on Xbox" : L" Engine via Device Portal")).c_str());
+    std::wstring body;
+    if (is_xbox) {
+        body =
+            L"Xbox does not allow in-app package installation.\n\n"
+            L"To install this engine as an Optional Package:\n"
+            L"1. Open Xbox Device Portal in a browser at https://<xbox-ip>:11443\n"
+            L"2. Under My games & apps -> Add, select " + appx_name + L"\n"
+            L"3. Wait for installation to finish, then select Refresh Engines below.";
+    } else {
+        body =
+            L"Microsoft App Installer is not installed on this device, so .appx packages cannot be installed directly from inside the app.\n\n"
+            L"To install this engine as an Optional Package:\n"
+            L"1. Download " + appx_name + (download_url.empty() ? L"" : (L"\n   (" + download_url + L")")) + L"\n"
+            L"2. Open Windows Device Portal (https://<device-ip>) -> Apps -> Install app\n"
+            L"3. Upload and deploy " + appx_name + L", then select Refresh Engines below.";
+    }
     auto tb = ref new Windows::UI::Xaml::Controls::TextBlock();
     tb->Text = ref new Platform::String(body.c_str());
     tb->TextWrapping = Windows::UI::Xaml::TextWrapping::Wrap;
@@ -350,92 +360,126 @@ inline void show_xbox_supporting_package_dialog(
         });
 }
 
+inline void show_xbox_supporting_package_dialog(
+    const std::wstring& engine_id,
+    std::function<void()> on_refresh) {
+    std::wstring clean_id = engine_id;
+    for (wchar_t& ch : clean_id) { if (ch == L'.') ch = L'-'; }
+    const std::wstring appx_name = L"Horizon.Engine." + clean_id + L"_x64.appx";
+    show_device_portal_install_dialog(engine_id, appx_name, L"", true, std::move(on_refresh));
+}
+
 inline void download_and_install_engine_async(
     const CatalogEngineEntry& entry,
-    std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress) {
+    std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress,
+    std::function<void()> on_need_device_portal = nullptr) {
     if (entry.download_url.empty()) {
         on_progress(L"No download URL configured for Minecraft " + entry.id + L".", 0, 0, false);
         return;
     }
-    on_progress(L"Downloading " + entry.display_name + L" package...", 0, 0, true);
-    auto url = ref new Windows::Foundation::Uri(ref new Platform::String(entry.download_url.c_str()));
     std::wstring clean_id = entry.id;
     for (wchar_t& ch : clean_id) { if (ch == L'.') ch = L'-'; }
     const std::wstring filename = L"Horizon.Engine." + clean_id + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
     const std::wstring expected_sha = entry.sha256;
     const std::wstring display_name = entry.display_name;
+    const std::wstring download_url = entry.download_url;
 
-    auto http = ref new Windows::Web::Http::HttpClient();
-    Concurrency::create_task(http->GetAsync(url, Windows::Web::Http::HttpCompletionOption::ResponseHeadersRead)).then(
-        [http, filename, expected_sha, display_name, on_progress](Concurrency::task<Windows::Web::Http::HttpResponseMessage^> rt) {
-            try {
-                auto resp = rt.get();
-                resp->EnsureSuccessStatusCode();
-                uint64_t total_len = 0;
-                if (resp->Content && resp->Content->Headers && resp->Content->Headers->ContentLength) {
-                    total_len = resp->Content->Headers->ContentLength->Value;
-                }
-                auto stream = Concurrency::create_task(resp->Content->ReadAsInputStreamAsync()).get();
-                auto temp = Windows::Storage::ApplicationData::Current->TemporaryFolder;
-                const std::wstring dest_path = std::wstring(temp->Path->Data()) + L"\\" + filename;
-                HANDLE hfile = CreateFile2(dest_path.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
-                if (hfile == INVALID_HANDLE_VALUE) {
-                    on_progress(L"Could not create temporary file for " + filename, 0, 0, false);
-                    return;
-                }
-                auto hasher = Windows::Security::Cryptography::Core::HashAlgorithmProvider::OpenAlgorithm(
-                    Windows::Security::Cryptography::Core::HashAlgorithmNames::Sha256)->CreateHash();
-                auto chunk_buf = ref new Windows::Storage::Streams::Buffer(65536);
-                uint64_t received = 0;
-                uint64_t last_report = 0;
-                while (true) {
-                    auto read_buf = Concurrency::create_task(stream->ReadAsync(
-                        chunk_buf, 65536, Windows::Storage::Streams::InputStreamOptions::Partial)).get();
-                    if (read_buf->Length == 0) break;
-                    hasher->Append(read_buf);
-                    Microsoft::WRL::ComPtr<Windows::Storage::Streams::IBufferByteAccess> access;
-                    if (SUCCEEDED(reinterpret_cast<IInspectable*>(read_buf)->QueryInterface(IID_PPV_ARGS(&access)))) {
-                        byte* ptr = nullptr;
-                        if (SUCCEEDED(access->Buffer(&ptr)) && ptr) {
-                            DWORD written = 0;
-                            WriteFile(hfile, ptr, read_buf->Length, &written, nullptr);
-                            received += written;
-                        }
-                    }
-                    if (received - last_report >= 262144 || (total_len > 0 && received >= total_len)) {
-                        last_report = received;
-                        std::wstring msg = L"Downloading " + display_name + L": " +
-                            std::to_wstring(received / (1024 * 1024)) + L" MB";
-                        if (total_len > 0) {
-                            uint64_t pct = (received * 100) / total_len;
-                            if (pct > 100) pct = 100;
-                            msg += L" / " + std::to_wstring(total_len / (1024 * 1024)) + L" MB (" + std::to_wstring(pct) + L"%)";
-                        }
-                        on_progress(msg, received, total_len, true);
-                    }
-                }
-                CloseHandle(hfile);
-                auto actual_sha = to_lower_hex(hasher->GetValueAndReset());
-                if (!expected_sha.empty() && actual_sha != expected_sha) {
-                    on_progress(L"SHA-256 verification failed for " + filename, 0, 0, false);
-                    return;
-                }
-                on_progress(L"Opening Windows App Installer for " + filename + L"...", total_len, total_len, false);
-                Concurrency::create_task(temp->GetFileAsync(ref new Platform::String(filename.c_str())))
-                    .then([on_progress](Windows::Storage::StorageFile^ file) {
-                        return Concurrency::create_task(Windows::System::Launcher::LaunchFileAsync(file));
-                    }).then([on_progress](Concurrency::task<bool> launched) {
-                        try {
-                            if (!launched.get()) {
-                                on_progress(L"Could not launch App Installer. Sideload the downloaded .appx manually.", 0, 0, false);
-                            }
-                        } catch (...) {
-                            on_progress(L"Could not launch App Installer.", 0, 0, false);
-                        }
-                    });
-            } catch (Platform::Exception^ ex) {
-                on_progress(L"Engine download failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
+    // Check whether an on-device .appx handler (Microsoft App Installer) is available before downloading 50+ MB.
+    auto temp = Windows::Storage::ApplicationData::Current->TemporaryFolder;
+    Concurrency::create_task(temp->CreateFileAsync(
+        L"horizon-appinstaller-probe.appx",
+        Windows::Storage::CreationCollisionOption::ReplaceExisting))
+        .then([](Windows::Storage::StorageFile^ probe_file) {
+            return Concurrency::create_task(Windows::System::Launcher::QueryFileSupportAsync(probe_file))
+                .then([probe_file](Concurrency::task<Windows::System::LaunchQuerySupportStatus> qt) {
+                    try { probe_file->DeleteAsync(); } catch (...) {}
+                    try { return qt.get() == Windows::System::LaunchQuerySupportStatus::Available; }
+                    catch (...) { return false; }
+                });
+        }).then([filename, expected_sha, display_name, download_url, on_progress, on_need_device_portal](Concurrency::task<bool> supported_task) {
+            bool has_installer = false;
+            try { has_installer = supported_task.get(); } catch (...) { has_installer = false; }
+            if (!has_installer) {
+                on_progress(L"App Installer not found on this device. Install " + filename + L" via Device Portal.", 0, 0, false);
+                if (on_need_device_portal) on_need_device_portal();
+                return;
             }
+            on_progress(L"Downloading " + display_name + L" package...", 0, 0, true);
+            auto url = ref new Windows::Foundation::Uri(ref new Platform::String(download_url.c_str()));
+            auto http = ref new Windows::Web::Http::HttpClient();
+            Concurrency::create_task(http->GetAsync(url, Windows::Web::Http::HttpCompletionOption::ResponseHeadersRead)).then(
+                [http, filename, expected_sha, display_name, on_progress, on_need_device_portal](Concurrency::task<Windows::Web::Http::HttpResponseMessage^> rt) {
+                    try {
+                        auto resp = rt.get();
+                        resp->EnsureSuccessStatusCode();
+                        uint64_t total_len = 0;
+                        if (resp->Content && resp->Content->Headers && resp->Content->Headers->ContentLength) {
+                            total_len = resp->Content->Headers->ContentLength->Value;
+                        }
+                        auto stream = Concurrency::create_task(resp->Content->ReadAsInputStreamAsync()).get();
+                        auto temp_folder = Windows::Storage::ApplicationData::Current->TemporaryFolder;
+                        const std::wstring dest_path = std::wstring(temp_folder->Path->Data()) + L"\\" + filename;
+                        HANDLE hfile = CreateFile2(dest_path.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+                        if (hfile == INVALID_HANDLE_VALUE) {
+                            on_progress(L"Could not create temporary file for " + filename, 0, 0, false);
+                            return;
+                        }
+                        auto hasher = Windows::Security::Cryptography::Core::HashAlgorithmProvider::OpenAlgorithm(
+                            Windows::Security::Cryptography::Core::HashAlgorithmNames::Sha256)->CreateHash();
+                        auto chunk_buf = ref new Windows::Storage::Streams::Buffer(65536);
+                        uint64_t received = 0;
+                        uint64_t last_report = 0;
+                        while (true) {
+                            auto read_buf = Concurrency::create_task(stream->ReadAsync(
+                                chunk_buf, 65536, Windows::Storage::Streams::InputStreamOptions::Partial)).get();
+                            if (read_buf->Length == 0) break;
+                            hasher->Append(read_buf);
+                            Microsoft::WRL::ComPtr<Windows::Storage::Streams::IBufferByteAccess> access;
+                            if (SUCCEEDED(reinterpret_cast<IInspectable*>(read_buf)->QueryInterface(IID_PPV_ARGS(&access)))) {
+                                byte* ptr = nullptr;
+                                if (SUCCEEDED(access->Buffer(&ptr)) && ptr) {
+                                    DWORD written = 0;
+                                    WriteFile(hfile, ptr, read_buf->Length, &written, nullptr);
+                                    received += written;
+                                }
+                            }
+                            if (received - last_report >= 262144 || (total_len > 0 && received >= total_len)) {
+                                last_report = received;
+                                std::wstring msg = L"Downloading " + display_name + L": " +
+                                    std::to_wstring(received / (1024 * 1024)) + L" MB";
+                                if (total_len > 0) {
+                                    uint64_t pct = (received * 100) / total_len;
+                                    if (pct > 100) pct = 100;
+                                    msg += L" / " + std::to_wstring(total_len / (1024 * 1024)) + L" MB (" + std::to_wstring(pct) + L"%)";
+                                }
+                                on_progress(msg, received, total_len, true);
+                            }
+                        }
+                        CloseHandle(hfile);
+                        auto actual_sha = to_lower_hex(hasher->GetValueAndReset());
+                        if (!expected_sha.empty() && actual_sha != expected_sha) {
+                            on_progress(L"SHA-256 verification failed for " + filename, 0, 0, false);
+                            return;
+                        }
+                        on_progress(L"Opening Windows App Installer for " + filename + L"...", total_len, total_len, false);
+                        Concurrency::create_task(temp_folder->GetFileAsync(ref new Platform::String(filename.c_str())))
+                            .then([](Windows::Storage::StorageFile^ file) {
+                                return Concurrency::create_task(Windows::System::Launcher::LaunchFileAsync(file));
+                            }).then([on_progress, on_need_device_portal, filename](Concurrency::task<bool> launched) {
+                                try {
+                                    if (!launched.get()) {
+                                        on_progress(L"App Installer unavailable. Install " + filename + L" via Device Portal.", 0, 0, false);
+                                        if (on_need_device_portal) on_need_device_portal();
+                                    }
+                                } catch (...) {
+                                    on_progress(L"App Installer unavailable. Install " + filename + L" via Device Portal.", 0, 0, false);
+                                    if (on_need_device_portal) on_need_device_portal();
+                                }
+                            });
+                    } catch (Platform::Exception^ ex) {
+                        on_progress(L"Engine download failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
+                    }
+                });
         });
 }
 
