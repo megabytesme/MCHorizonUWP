@@ -81,6 +81,7 @@ struct CatalogModEntry {
     std::wstring description;
     std::wstring authors;
     std::wstring license;
+    std::wstring icon_url;
     std::vector<std::wstring> tags;
     std::vector<std::wstring> screenshots;
     std::wstring download_url;
@@ -146,6 +147,71 @@ inline bool json_bool(Windows::Data::Json::JsonObject^ obj, const wchar_t* key, 
     return (v && v->ValueType == Windows::Data::Json::JsonValueType::Boolean) ? v->GetBoolean() : def;
 }
 
+inline void probe_installed_protocol_engines_async(
+    const ReleasesCatalog& catalog,
+    std::function<void()> on_done) {
+    if (horizon_uwp::bridge::has_local_bridge()) {
+        if (on_done) on_done();
+        return;
+    }
+    auto entries = std::make_shared<std::vector<CatalogEngineEntry>>(catalog.engines);
+    auto found = std::make_shared<std::vector<horizon_uwp::bridge::EngineVersionInfo>>();
+    auto remaining = std::make_shared<std::atomic<size_t>>(entries->size());
+    auto found_mu = std::make_shared<std::mutex>();
+    if (entries->empty()) {
+        if (on_done) on_done();
+        return;
+    }
+    for (const auto& ce : *entries) {
+        try {
+            const std::wstring uri_str = horizon_uwp::bridge::protocol_uri_for_engine(ce.id, L"play");
+            auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(uri_str.c_str()));
+            Concurrency::create_task(Windows::System::Launcher::QueryUriSupportAsync(
+                uri, Windows::System::LaunchQuerySupportType::Uri)).then(
+                [ce, found, found_mu, remaining, on_done](Concurrency::task<Windows::System::LaunchQuerySupportStatus> t) {
+                    try {
+                        if (t.get() == Windows::System::LaunchQuerySupportStatus::Available) {
+                            horizon_uwp::bridge::EngineVersionInfo info{};
+                            info.id = ce.id;
+                            info.display_name = ce.display_name;
+                            info.channel = ce.channel;
+                            info.minecraft_version = ce.minecraft_version.empty() ? ce.id : ce.minecraft_version;
+                            info.protocol_version = ce.protocol_version;
+                            info.data_version = ce.data_version;
+                            info.horizon_commit = ce.horizon_commit;
+                            info.launcher_abi_min = ce.launcher_abi_min;
+                            info.launcher_abi_max = ce.launcher_abi_max;
+                            info.capabilities = ce.capabilities;
+                            info.from_dependency = true;
+                            info.abi_compatible = ce.abi_compatible();
+                            std::lock_guard<std::mutex> lk(*found_mu);
+                            found->push_back(std::move(info));
+                        }
+                    } catch (...) {}
+                    if (remaining->fetch_sub(1) == 1) {
+                        std::vector<horizon_uwp::bridge::EngineVersionInfo> copy;
+                        {
+                            std::lock_guard<std::mutex> lk(*found_mu);
+                            copy = *found;
+                        }
+                        horizon_uwp::bridge::set_protocol_engines(copy);
+                        if (on_done) on_done();
+                    }
+                }, Concurrency::task_continuation_context::use_arbitrary());
+        } catch (...) {
+            if (remaining->fetch_sub(1) == 1) {
+                std::vector<horizon_uwp::bridge::EngineVersionInfo> copy;
+                {
+                    std::lock_guard<std::mutex> lk(*found_mu);
+                    copy = *found;
+                }
+                horizon_uwp::bridge::set_protocol_engines(copy);
+                if (on_done) on_done();
+            }
+        }
+    }
+}
+
 inline ReleasesCatalog builtin_default_catalog() {
     ReleasesCatalog cat{};
     const std::wstring arch = horizon_uwp::bridge::current_architecture();
@@ -160,8 +226,8 @@ inline ReleasesCatalog builtin_default_catalog() {
     e2641.protocol_version = 779;
     e2641.data_version = 5141;
     e2641.horizon_commit = L"02ad9d395e";
-    e2641.package_name = L"Horizon.Engine.26-4-1";
-    e2641.download_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.4.1/Horizon.Engine.26-4-1_" + arch + L".appx";
+    e2641.package_name = L"MCHorizonUWP.Engine.26-4-1";
+    e2641.download_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP.Engine.26-4-1_" + arch + L".appx";
     e2641.capabilities.content_mods = true;
     e2641.capabilities.wasm_mods = desktop_arch;
     e2641.capabilities.shader_packs = desktop_arch;
@@ -176,8 +242,8 @@ inline ReleasesCatalog builtin_default_catalog() {
     e263.protocol_version = 777;
     e263.data_version = 5023;
     e263.horizon_commit = L"c666da0ce8";
-    e263.package_name = L"Horizon.Engine.26-3";
-    e263.download_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/engine-26.3/Horizon.Engine.26-3_" + arch + L".appx";
+    e263.package_name = L"MCHorizonUWP.Engine.26-3";
+    e263.download_url = L"https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP.Engine.26-3_" + arch + L".appx";
     e263.capabilities.content_mods = true;
     e263.capabilities.wasm_mods = desktop_arch;
     e263.capabilities.shader_packs = desktop_arch;
@@ -404,7 +470,7 @@ inline void show_xbox_supporting_package_dialog(
     std::function<void()> on_refresh) {
     std::wstring clean_id = engine_id;
     for (wchar_t& ch : clean_id) { if (ch == L'.') ch = L'-'; }
-    const std::wstring appx_name = L"Horizon.Engine." + clean_id + L"_x64.appx";
+    const std::wstring appx_name = L"MCHorizonUWP.Engine." + clean_id + L"_x64.appx";
     show_device_portal_install_dialog(engine_id, appx_name, L"", true, std::move(on_refresh));
 }
 
@@ -418,7 +484,7 @@ inline void download_and_install_engine_async(
     }
     std::wstring clean_id = entry.id;
     for (wchar_t& ch : clean_id) { if (ch == L'.') ch = L'-'; }
-    const std::wstring filename = L"Horizon.Engine." + clean_id + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
+    const std::wstring filename = L"MCHorizonUWP.Engine." + clean_id + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
     const std::wstring expected_sha = entry.sha256;
     const std::wstring display_name = entry.display_name;
     const std::wstring download_url = entry.download_url;
@@ -706,7 +772,7 @@ inline void fetch_compatible_mods_async(
                     const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
                     const std::wstring mods_dir = local + L"\\mods\\" + engine_id;
                     const std::wstring shaders_dir = local + L"\\shaderpacks";
-                    for (unsigned i = 0; i < projects->Size && mods.size() < 60; ++i) {
+                    for (unsigned i = 0; i < projects->Size && mods.size() < 200; ++i) {
                         auto proj = projects->GetObjectAt(i);
                         std::wstring id = json_str(proj, L"id");
                         if (id.empty()) continue;
@@ -738,6 +804,10 @@ inline void fetch_compatible_mods_async(
                         m.version = json_str(matched_ver, L"version", L"latest");
                         m.kind = kind;
                         m.summary = json_str(proj, L"summary");
+                        m.icon_url = json_str(proj, L"icon");
+                        if (!m.icon_url.empty() && m.icon_url.find(L"http") != 0) {
+                            m.icon_url = L"https://horizon-rust.github.io/horizon-mods/" + m.icon_url;
+                        }
                         m.description = json_str(proj, L"description", m.summary);
                         m.license = json_str(proj, L"license");
                         auto author_vec = json_str_array(proj, L"authors", 4);

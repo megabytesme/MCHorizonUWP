@@ -52,6 +52,10 @@ const std::vector<EngineVersionInfo>& discover_engines();
 // Returns the updated engine list.
 std::vector<EngineVersionInfo> refresh_engines();
 
+// Registers (or replaces) the set of standalone protocol-activated engine packages
+// detected via Windows::System::Launcher::QueryUriSupportAsync.
+void set_protocol_engines(const std::vector<EngineVersionInfo>& engines);
+
 // Registers PackageCatalog listeners so installing/removing an Optional Package
 // automatically refreshes discovery and invokes the callback on change.
 void register_package_catalog_watcher(std::function<void()> on_changed);
@@ -74,6 +78,18 @@ bool select_engine_id(const std::wstring& id);
 
 // Returns true if an engine bridge DLL is currently loaded.
 bool is_engine_loaded();
+
+// Returns true if this package contains a local horizon_uwp_game_bridge.dll
+// (true inside an Engine package or dev bundle, false in ShellOnly launcher).
+bool has_local_bridge();
+
+// Builds the protocol activation URI for an installed Optional Engine Package
+// (e.g. "mchorizon-engine-26-4-1://play" or "mchorizon-engine-26-4-1://signin").
+std::wstring protocol_uri_for_engine(const std::wstring& id, const std::wstring& action);
+
+// Returns the shared PublisherCacheFolder("MCHorizon") path when available,
+// falling back to ApplicationData::Current->LocalFolder->Path.
+std::wstring shared_data_root();
 
 // Returns the ID of the currently loaded engine DLL, or empty string if none is loaded yet.
 std::wstring loaded_engine_id();

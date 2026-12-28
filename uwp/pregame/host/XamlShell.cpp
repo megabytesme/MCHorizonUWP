@@ -699,8 +699,10 @@ std::wstring hub_status_banner;
 std::wstring hub_mods_search;
 int hub_mods_filter = 0; // 0=All, 1=Mods, 2=Resource/Data Packs, 3=Shaders, 4=Installed
 bool hub_progress_active = false;
+std::wstring hub_download_title;
 uint64_t hub_progress_received = 0;
 uint64_t hub_progress_total = 0;
+std::wstring pending_protocol_action;
 TextBlock^ hub_status_text_block;
 ProgressBar^ hub_progress_bar;
 #endif
@@ -1061,12 +1063,96 @@ std::wstring decode_utf8(const uint8_t* bytes, size_t length) {
 }
 
 #ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+void show_downloads_dialog() {
+    try {
+        auto dialog = ref new ContentDialog();
+        dialog->Title = L"Downloads";
+        auto body = ref new StackPanel();
+        body->Spacing = 10;
+
+        auto title_tb = ref new TextBlock();
+        title_tb->FontSize = 16;
+        title_tb->FontWeight = Windows::UI::Text::FontWeights::SemiBold;
+        title_tb->TextWrapping = TextWrapping::Wrap;
+        body->Children->Append(title_tb);
+
+        auto status_tb = ref new TextBlock();
+        status_tb->FontSize = 13;
+        status_tb->Opacity = 0.85;
+        status_tb->TextWrapping = TextWrapping::Wrap;
+        body->Children->Append(status_tb);
+
+        auto bar = ref new ProgressBar();
+        bar->Minimum = 0.0;
+        bar->Maximum = 100.0;
+        body->Children->Append(bar);
+
+        auto bytes_tb = ref new TextBlock();
+        bytes_tb->FontSize = 12;
+        bytes_tb->Opacity = 0.7;
+        body->Children->Append(bytes_tb);
+
+        auto sync_ui = [title_tb, status_tb, bar, bytes_tb]() {
+            if (hub_progress_active) {
+                title_tb->Text = ref new Platform::String(
+                    (hub_download_title.empty() ? L"Downloading..." : hub_download_title).c_str());
+                status_tb->Text = ref new Platform::String(hub_status_banner.c_str());
+                bar->Visibility = Visibility::Visible;
+                if (hub_progress_total > 0) {
+                    bar->IsIndeterminate = false;
+                    double pct = (static_cast<double>(hub_progress_received) * 100.0) / static_cast<double>(hub_progress_total);
+                    if (pct > 100.0) pct = 100.0;
+                    bar->Value = pct;
+                    wchar_t bbuf[96];
+                    swprintf_s(bbuf, L"%.1f MB / %.1f MB (%.0f%%)",
+                               static_cast<double>(hub_progress_received) / (1024.0 * 1024.0),
+                               static_cast<double>(hub_progress_total) / (1024.0 * 1024.0),
+                               pct);
+                    bytes_tb->Text = ref new Platform::String(bbuf);
+                } else {
+                    bar->IsIndeterminate = true;
+                    if (hub_progress_received > 0) {
+                        wchar_t bbuf[64];
+                        swprintf_s(bbuf, L"%.1f MB downloaded...",
+                                   static_cast<double>(hub_progress_received) / (1024.0 * 1024.0));
+                        bytes_tb->Text = ref new Platform::String(bbuf);
+                    } else {
+                        bytes_tb->Text = L"Connecting...";
+                    }
+                }
+            } else {
+                title_tb->Text = L"No active downloads";
+                status_tb->Text = ref new Platform::String(
+                    (hub_status_banner.empty() ? L"All downloads are complete." : hub_status_banner).c_str());
+                bar->Visibility = Visibility::Collapsed;
+                bytes_tb->Text = L"";
+            }
+        };
+        sync_ui();
+
+        auto timer = ref new DispatcherTimer();
+        TimeSpan interval{};
+        interval.Duration = 2500000; // 250 ms
+        timer->Interval = interval;
+        timer->Tick += ref new EventHandler<Platform::Object^>([sync_ui](Platform::Object^, Platform::Object^) {
+            sync_ui();
+        });
+        timer->Start();
+
+        dialog->Content = body;
+        dialog->CloseButtonText = L"Close";
+        Concurrency::create_task(dialog->ShowAsync()).then([timer](Concurrency::task<ContentDialogResult>) {
+            try { timer->Stop(); } catch (...) {}
+        });
+    } catch (...) {}
+}
+
 void show_mod_detail_dialog(const std::wstring& active_id, const horizon_uwp::hub::CatalogModEntry& mod) {
     try {
         auto dialog = ref new ContentDialog();
         dialog->Title = ref new Platform::String((mod.name + L" v" + mod.version).c_str());
         auto scroll = ref new ScrollViewer();
-        scroll->MaxHeight = 420;
+        scroll->MaxHeight = 440;
         auto body = ref new StackPanel();
         body->Spacing = 8;
 
@@ -1078,12 +1164,33 @@ void show_mod_detail_dialog(const std::wstring& active_id, const horizon_uwp::hu
             return tb;
         };
 
+        auto header_row = ref new StackPanel();
+        header_row->Orientation = Orientation::Horizontal;
+        header_row->Spacing = 12;
+        if (!mod.icon_url.empty()) {
+            try {
+                auto icon_img = ref new Image();
+                icon_img->Width = 56;
+                icon_img->Height = 56;
+                icon_img->Stretch = Stretch::UniformToFill;
+                icon_img->ImageFailed += ref new ExceptionRoutedEventHandler([icon_img](Platform::Object^, ExceptionRoutedEventArgs^) {
+                    icon_img->Visibility = Visibility::Collapsed;
+                });
+                auto bmp = ref new BitmapImage();
+                bmp->UriSource = ref new Uri(ref new Platform::String(mod.icon_url.c_str()));
+                icon_img->Source = bmp;
+                header_row->Children->Append(icon_img);
+            } catch (...) {}
+        }
+
         std::wstring meta = L"Minecraft " + active_id + L"  •  " + mod.kind;
         if (!mod.authors.empty()) meta += L"  •  by " + mod.authors;
         if (!mod.license.empty()) meta += L"  •  " + mod.license;
         auto meta_tb = make_tb(meta, 13);
-        meta_tb->Opacity = 0.8;
-        body->Children->Append(meta_tb);
+        meta_tb->Opacity = 0.85;
+        meta_tb->VerticalAlignment = VerticalAlignment::Center;
+        header_row->Children->Append(meta_tb);
+        body->Children->Append(header_row);
 
         if (!mod.tags.empty()) {
             std::wstring tag_line;
@@ -1103,14 +1210,14 @@ void show_mod_detail_dialog(const std::wstring& active_id, const horizon_uwp::hu
         }
 
         if (!mod.screenshots.empty()) {
-            for (size_t si = 0; si < mod.screenshots.size() && si < 2; ++si) {
+            for (size_t si = 0; si < mod.screenshots.size() && si < 4; ++si) {
                 try {
                     std::wstring url = mod.screenshots[si];
                     if (url.find(L"http") != 0) {
                         url = L"https://horizon-rust.github.io/horizon-mods/" + url;
                     }
                     auto img = ref new Image();
-                    img->MaxHeight = 180;
+                    img->MaxHeight = 200;
                     img->Stretch = Stretch::Uniform;
                     img->ImageFailed += ref new ExceptionRoutedEventHandler([img](Platform::Object^, ExceptionRoutedEventArgs^) {
                         img->Visibility = Visibility::Collapsed;
@@ -1133,9 +1240,16 @@ void show_mod_detail_dialog(const std::wstring& active_id, const horizon_uwp::hu
         Concurrency::create_task(dialog->ShowAsync()).then([active_id, mod](Concurrency::task<ContentDialogResult> t) {
             try {
                 if (!mod.installed && t.get() == ContentDialogResult::Primary) {
+                    hub_download_title = L"Installing " + mod.name;
+                    hub_progress_active = true;
+                    hub_progress_received = 0;
+                    hub_progress_total = 0;
+                    hub_status_banner = L"Downloading " + mod.name + L"...";
+                    refresh();
                     horizon_uwp::hub::install_mod_async(active_id, mod, [](std::wstring status) {
                         if (!dispatcher) return;
                         dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([status]() {
+                            hub_progress_active = false;
                             hub_status_banner = status;
                             hub_mods_loaded = false;
                             refresh();
@@ -1154,10 +1268,12 @@ void show_shell_only_account_dialog() {
     auto info = ref new TextBlock();
     info->TextWrapping = TextWrapping::Wrap;
     info->Margin = Thickness(0, 0, 0, 12);
-    if (horizon_uwp::bridge::discover_engines().empty()) {
+    const std::wstring active_id = horizon_uwp::bridge::selected_engine_id();
+    const auto* active_installed = horizon_uwp::bridge::find_installed_engine(active_id);
+    if (!active_installed) {
         info->Text = L"Install a Minecraft engine package first to sign in with a Microsoft account. You can also set an offline player name below.";
     } else {
-        info->Text = L"Restart Horizon or select Play to activate Microsoft sign-in for the installed engine, or set an offline player name below.";
+        info->Text = ref new Platform::String((L"Sign in with your Microsoft account via the installed Minecraft " + active_id + L" engine, or set an offline player name below.").c_str());
     }
     stack->Children->Append(info);
     auto box = ref new TextBox();
@@ -1166,15 +1282,29 @@ void show_shell_only_account_dialog() {
     if (profile_kind == 2 && profile && profile->Length() > 0) box->Text = profile;
     stack->Children->Append(box);
     dialog->Content = stack;
-    dialog->PrimaryButtonText = L"Save Offline Name";
+    if (active_installed) {
+        dialog->PrimaryButtonText = L"Sign in with Microsoft";
+        dialog->SecondaryButtonText = L"Save Offline Name";
+    } else {
+        dialog->PrimaryButtonText = L"Save Offline Name";
+    }
     dialog->CloseButtonText = L"Close";
     dialog->DefaultButton = ContentDialogButton::Primary;
-    Concurrency::create_task(dialog->ShowAsync()).then([box](Concurrency::task<ContentDialogResult> t) {
+    const bool has_engine = (active_installed != nullptr);
+    Concurrency::create_task(dialog->ShowAsync()).then([box, has_engine, active_id](Concurrency::task<ContentDialogResult> t) {
         try {
-            if (t.get() == ContentDialogResult::Primary && box->Text && box->Text->Length() > 0) {
+            const auto res = t.get();
+            if (has_engine && res == ContentDialogResult::Primary) {
+                const std::wstring uri_str = horizon_uwp::bridge::protocol_uri_for_engine(active_id, L"signin");
+                auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(uri_str.c_str()));
+                Windows::System::Launcher::LaunchUriAsync(uri);
+                return;
+            }
+            const bool save_offline = has_engine ? (res == ContentDialogResult::Secondary) : (res == ContentDialogResult::Primary);
+            if (save_offline && box->Text && box->Text->Length() > 0) {
                 std::wstring name = box->Text->Data();
                 if (!name.empty() && name.size() <= 32) {
-                    const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
+                    const std::wstring local = horizon_uwp::bridge::shared_data_root();
                     const std::wstring gdir = local + L"\\game";
                     CreateDirectoryW(gdir.c_str(), nullptr);
                     const std::wstring pfile = gdir + L"\\horizon-player.txt";
@@ -1200,7 +1330,23 @@ void show_shell_only_account_dialog() {
 
 void choose(int value, unsigned generation) {
 #ifdef HORIZON_UWP_DYNAMIC_BRIDGE
-    if (value == 2 && !horizon_uwp::bridge::is_engine_loaded()) {
+    if (!horizon_uwp::bridge::has_local_bridge()) {
+        if (value == 2) {
+            show_shell_only_account_dialog();
+            return;
+        }
+        if (value == 1) {
+            const std::wstring active_id = horizon_uwp::bridge::selected_engine_id();
+            const auto* active_installed = horizon_uwp::bridge::find_installed_engine(active_id);
+            if (active_installed) {
+                const std::wstring uri_str = horizon_uwp::bridge::protocol_uri_for_engine(active_id, L"play");
+                horizon_uwp_trace_shell_event("launching installed Optional Engine Package via protocol");
+                auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(uri_str.c_str()));
+                Windows::System::Launcher::LaunchUriAsync(uri);
+                return;
+            }
+        }
+    } else if (value == 2 && !horizon_uwp::bridge::is_engine_loaded()) {
         show_shell_only_account_dialog();
         return;
     }
@@ -3892,6 +4038,7 @@ void refresh() {
                         if (!mod.authors.empty()) sub += L"  •  " + mod.authors;
                         item->Insert(L"Subtitle", ref new Platform::String(sub.c_str()));
                         item->Insert(L"Summary", ref new Platform::String(mod.summary.c_str()));
+                        item->Insert(L"IconUrl", ref new Platform::String(mod.icon_url.c_str()));
                         items->Append(item);
                     }
                     grp->Insert(L"Items", items);
@@ -3919,11 +4066,16 @@ void refresh() {
                         L"</Border></DataTemplate>"));
                     zoomed_in->ItemTemplate = safe_cast<DataTemplate^>(Windows::UI::Xaml::Markup::XamlReader::Load(
                         L"<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'>"
-                        L"<StackPanel Padding='8,8,8,8' Spacing='2'>"
+                        L"<Grid Padding='8,8,8,8'>"
+                        L"<Grid.ColumnDefinitions><ColumnDefinition Width='Auto'/><ColumnDefinition Width='*'/></Grid.ColumnDefinitions>"
+                        L"<Border Grid.Column='0' Width='48' Height='48' CornerRadius='6' Margin='0,0,12,0' VerticalAlignment='Top' Background='#22808080'>"
+                        L"<Image Source='{Binding IconUrl}' Stretch='UniformToFill' />"
+                        L"</Border>"
+                        L"<StackPanel Grid.Column='1' Spacing='2'>"
                         L"<TextBlock Text='{Binding Title}' FontSize='16' FontWeight='SemiBold' TextWrapping='Wrap' />"
                         L"<TextBlock Text='{Binding Subtitle}' FontSize='12' Opacity='0.75' TextWrapping='Wrap' />"
                         L"<TextBlock Text='{Binding Summary}' FontSize='13' Opacity='0.9' TextWrapping='Wrap' MaxLines='2' />"
-                        L"</StackPanel></DataTemplate>"));
+                        L"</StackPanel></Grid></DataTemplate>"));
                 } catch (...) {}
                 zoomed_in->GroupStyle->Append(group_style);
 
@@ -4014,10 +4166,18 @@ void refresh() {
                     refresh();
                 }));
             });
+            horizon_uwp::hub::probe_installed_protocol_engines_async(hub_catalog, []() {
+                if (!dispatcher) return;
+                dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
+            });
             horizon_uwp::hub::fetch_releases_catalog_async([](horizon_uwp::hub::ReleasesCatalog cat) {
                 if (!dispatcher) return;
                 dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([cat]() {
                     hub_catalog = cat;
+                    horizon_uwp::hub::probe_installed_protocol_engines_async(hub_catalog, []() {
+                        if (!dispatcher) return;
+                        dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
+                    });
                     if (cat.from_network && cat.launcher.version != horizon_uwp::hub::kLauncherVersion) {
                         hub_status_banner = L"Launcher update v" + cat.launcher.version + L" available.";
                     }
@@ -4088,6 +4248,7 @@ void refresh() {
                             dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
                         });
                     } else {
+                        hub_download_title = L"Installing " + catalog_copy.display_name;
                         horizon_uwp::hub::download_and_install_engine_async(
                             catalog_copy,
                             [](std::wstring status, uint64_t received, uint64_t total, bool active) {
@@ -4120,7 +4281,7 @@ void refresh() {
                                 dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([active_id, catalog_copy]() {
                                     std::wstring cid = active_id;
                                     for (wchar_t& ch : cid) { if (ch == L'.') ch = L'-'; }
-                                    const std::wstring appx = L"Horizon.Engine." + cid + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
+                                    const std::wstring appx = L"MCHorizonUWP.Engine." + cid + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
                                     horizon_uwp::hub::show_device_portal_install_dialog(active_id, appx, catalog_copy.download_url, false, []() {
                                         if (!dispatcher) return;
                                         dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
@@ -4219,8 +4380,13 @@ void refresh() {
             refresh_item->Text = L"Refresh Engines";
             refresh_item->Click += ref new RoutedEventHandler([](Platform::Object^, RoutedEventArgs^) {
                 horizon_uwp::bridge::refresh_engines();
-                hub_status_banner = L"Refreshed installed engines.";
-                refresh();
+                horizon_uwp::hub::probe_installed_protocol_engines_async(hub_catalog, []() {
+                    if (!dispatcher) return;
+                    dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() {
+                        hub_status_banner = L"Refreshed installed engines.";
+                        refresh();
+                    }));
+                });
             });
             flyout->Items->Append(refresh_item);
             pill_btn->Flyout = flyout;
@@ -4250,6 +4416,7 @@ void refresh() {
                             dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
                         });
                     } else {
+                        hub_download_title = L"Installing " + catalog_copy.display_name;
                         horizon_uwp::hub::download_and_install_engine_async(
                             catalog_copy,
                             [](std::wstring status, uint64_t received, uint64_t total, bool active) {
@@ -4282,7 +4449,7 @@ void refresh() {
                                 dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([active_id, catalog_copy]() {
                                     std::wstring cid = active_id;
                                     for (wchar_t& ch : cid) { if (ch == L'.') ch = L'-'; }
-                                    const std::wstring appx = L"Horizon.Engine." + cid + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
+                                    const std::wstring appx = L"MCHorizonUWP.Engine." + cid + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
                                     horizon_uwp::hub::show_device_portal_install_dialog(active_id, appx, catalog_copy.download_url, false, []() {
                                         if (!dispatcher) return;
                                         dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
@@ -4297,6 +4464,7 @@ void refresh() {
                 start->IsEnabled = true;
                 const std::wstring mc_ver = active_installed->minecraft_version;
                 start->Click += ref new RoutedEventHandler([mc_ver](Platform::Object^, RoutedEventArgs^) {
+                    hub_download_title = L"Preparing Minecraft " + mc_ver + L" Assets";
                     horizon_uwp::hub::prepare_assets_streaming_async(
                         mc_ver,
                         [](std::wstring status, uint64_t received, uint64_t total, bool active) {
@@ -4341,6 +4509,19 @@ void refresh() {
         start->IsEnabled = !renderer_known || renderer_available;
         start->Click += ref new RoutedEventHandler([generation](Platform::Object^, RoutedEventArgs^) { choose(1, generation); });
 #endif
+        if (hub_progress_active) {
+            auto dl_btn = ref new AppBarButton();
+            dl_btn->Label = L"Downloads";
+            auto ring = ref new ProgressRing();
+            ring->IsActive = true;
+            ring->Width = 20;
+            ring->Height = 20;
+            dl_btn->Content = ring;
+            dl_btn->Click += ref new RoutedEventHandler([](Platform::Object^, RoutedEventArgs^) {
+                show_downloads_dialog();
+            });
+            commands->PrimaryCommands->Append(dl_btn);
+        }
         commands->PrimaryCommands->Append(start);
         Grid::SetRow(commands, 1); root->Children->Append(commands);
         content->Content = root;
@@ -4777,6 +4958,25 @@ public:
         return metadata_ ? metadata_->GetXmlnsDefinitions() : ref new Platform::Array<Windows::UI::Xaml::Markup::XmlnsDefinition>(0);
     }
 protected:
+    virtual void OnActivated(Windows::ApplicationModel::Activation::IActivatedEventArgs^ args) override {
+        try {
+            if (args && args->Kind == Windows::ApplicationModel::Activation::ActivationKind::Protocol) {
+                auto proto = safe_cast<Windows::ApplicationModel::Activation::ProtocolActivatedEventArgs^>(args);
+                if (proto && proto->Uri && proto->Uri->Host) {
+                    std::wstring host = proto->Uri->Host->Data();
+                    for (wchar_t& ch : host) {
+                        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+                    }
+                    if (host == L"play" || host == L"signin") {
+                        pending_protocol_action = host;
+                        horizon_uwp_trace_shell_event(host == L"play"
+                            ? "Protocol activation: play" : "Protocol activation: signin");
+                    }
+                }
+            }
+        } catch (...) {}
+        OnLaunched(nullptr);
+    }
     virtual void OnLaunched(LaunchActivatedEventArgs^ args) override {
         try {
         const auto preparation=horizon_mcp_preparation::capture();
@@ -5229,6 +5429,18 @@ protected:
             }
         }
 #endif
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+        if (!horizon_uwp::bridge::has_local_bridge()) {
+            horizon_uwp_trace_shell_event("ShellOnly launcher mode: skipping bridge renderer probes (engines run in Optional Engine Packages)");
+            renderer_availability[0] = true;
+#ifdef HORIZON_UWP_DX12
+            renderer_availability[2] = true;
+#endif
+            renderer_known = true;
+            renderer_available = true;
+            renderer_failure = nullptr;
+        } else {
+#endif
 #ifdef HORIZON_UWP_NATIVE_D3D11
         horizon_uwp_trace_shell_event("D3D11 renderer probe starting");
         const auto d3d11_probe = probe_native_renderer();
@@ -5314,7 +5526,15 @@ protected:
         } else {
             renderer_available = true;
         }
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+        } // end has_local_bridge()
+#endif
         if (prompt_kind == 0) refresh();
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+        if (!horizon_uwp::bridge::has_local_bridge()) {
+            horizon_uwp_trace_shell_event("ShellOnly launcher ready; waiting for user Play or Sign-In action");
+        } else
+#endif
         ThreadPool::RunAsync(ref new WorkItemHandler(horizon_mcp_preparation::work<IAsyncAction^>([](IAsyncAction^) {
             PROBE_STAGE(L"Worker started");
             horizon_uwp_trace_shell_event("initial game-session preparation started");
@@ -5325,6 +5545,14 @@ protected:
             sprintf_s(event, "initial game-session preparation returned %d", result);
             horizon_uwp_trace_shell_event(event);
             if (result == 1) {
+                if (!pending_protocol_action.empty() && dispatcher) {
+                    const std::wstring act = pending_protocol_action;
+                    pending_protocol_action.clear();
+                    dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([act]() {
+                        if (act == L"play") choose(1, displayed_generation);
+                        else if (act == L"signin") choose(2, displayed_generation);
+                    }));
+                }
 #ifdef HORIZON_UWP_MCP
                 if(horizon_uwp_mcp_play_handoff_enabled()) {
                     const auto preparation=horizon_mcp_preparation::capture();

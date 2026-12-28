@@ -20,8 +20,20 @@ using namespace Windows::Foundation;
 using namespace Windows::Storage;
 using namespace Windows::System::Profile;
 
+extern "C" void __cdecl horizon_uwp_trace_shell_event(const char* event);
+
 namespace horizon_uwp::bridge {
 namespace {
+
+void trace_bridge(const std::wstring& msg) {
+    std::string utf8;
+    utf8.reserve(msg.size() + 16);
+    utf8 += "BridgeLoader: ";
+    for (wchar_t ch : msg) {
+        utf8.push_back(ch < 128 ? static_cast<char>(ch) : '?');
+    }
+    horizon_uwp_trace_shell_event(utf8.c_str());
+}
 
 struct BridgeApi {
     // Core exports (game-bridge-exports.def)
@@ -89,7 +101,9 @@ struct BridgeApi {
 
 std::mutex g_mutex;
 std::vector<EngineVersionInfo> g_engines;
+std::vector<EngineVersionInfo> g_protocol_engines;
 bool g_discovered = false;
+bool g_logged_load_failure = false;
 std::wstring g_selected_id;
 std::wstring g_loaded_id;
 std::wstring g_last_error;
@@ -376,11 +390,16 @@ void discover_locked() {
 
         // 1. Modular Optional Packages / Framework dependencies via Package::Current->Dependencies
         auto deps = current_pkg->Dependencies;
+        trace_bridge(L"discover: deps=" + std::to_wstring(deps->Size) + L" installed=" + installed);
         for (unsigned i = 0; i < deps->Size; ++i) {
             auto dep = deps->GetAt(i);
             const std::wstring dep_pub = dep->Id->Publisher->Data();
-            if (dep_pub != publisher) continue;
             const std::wstring dep_name = dep->Id->Name->Data();
+            trace_bridge(L"dep[" + std::to_wstring(i) + L"] name=" + dep_name +
+                         L" opt=" + (dep->IsOptional ? L"1" : L"0") +
+                         L" fw=" + (dep->IsFramework ? L"1" : L"0") +
+                         L" pub_match=" + (dep_pub == publisher ? L"1" : L"0"));
+            if (dep_pub != publisher) continue;
             const std::wstring dep_root = dep->InstalledLocation->Path->Data();
 
             // Check engines\<ver>\... inside Optional Package (collision-free LoadPackagedLibrary path)
@@ -458,6 +477,13 @@ void discover_locked() {
             g_engines.push_back(std::move(info));
         }
 
+        // 4. Standalone protocol-activated engine packages (MCHorizonUWP.Engine.<ver>)
+        for (const auto& pe : g_protocol_engines) {
+            if (!has_engine_id(g_engines, pe.id)) {
+                g_engines.push_back(pe);
+            }
+        }
+
         std::sort(g_engines.begin(), g_engines.end(),
                   [](const EngineVersionInfo& a, const EngineVersionInfo& b) {
                       return a.id > b.id;
@@ -527,15 +553,23 @@ bool load_locked() {
     const EngineVersionInfo* target = find_engine_exact_locked(g_selected_id);
     if (!target) {
         g_last_error = L"Selected Horizon engine '" + g_selected_id + L"' is not installed.";
+        if (!g_logged_load_failure) { g_logged_load_failure = true; trace_bridge(g_last_error); }
         return false;
     }
     if (!target->abi_compatible) {
         g_last_error = L"Launcher Update Required";
+        if (!g_logged_load_failure) { g_logged_load_failure = true; trace_bridge(g_last_error); }
         return false;
     }
 
-    // LoadPackagedLibrary searches both the main package and all installed
-    // Framework / OptionalPackage dependencies cleanly on Windows 10 Mobile & Desktop.
+    if (target->from_dependency) {
+        g_last_error = L"Engine '" + target->id + L"' runs in its standalone engine package via protocol handoff.";
+        if (!g_logged_load_failure) { g_logged_load_failure = true; trace_bridge(g_last_error); }
+        return false;
+    }
+
+    // LoadPackagedLibrary loads the local bridge DLL from this package's InstalledLocation.
+    trace_bridge(L"LoadPackagedLibrary(" + target->dll_path + L") root=" + target->package_root);
     HMODULE mod = LoadPackagedLibrary(target->dll_path.c_str(), 0);
     if (!mod) {
         const DWORD err = GetLastError();
@@ -543,8 +577,10 @@ bool load_locked() {
         swprintf_s(buf, L"Failed to load bridge DLL '%ls' (Win32 error 0x%08X).",
                    target->dll_path.c_str(), static_cast<unsigned>(err));
         g_last_error = buf;
+        trace_bridge(g_last_error);
         return false;
     }
+    trace_bridge(L"LoadPackagedLibrary SUCCEEDED for " + target->id);
 
     BridgeApi api{};
     bool ok = true;
@@ -658,8 +694,17 @@ const std::vector<EngineVersionInfo>& discover_engines() {
 std::vector<EngineVersionInfo> refresh_engines() {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_discovered = false;
+    g_logged_load_failure = false;
     discover_locked();
     return g_engines;
+}
+
+void set_protocol_engines(const std::vector<EngineVersionInfo>& engines) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_protocol_engines = engines;
+    g_discovered = false;
+    g_logged_load_failure = false;
+    discover_locked();
 }
 
 void register_package_catalog_watcher(std::function<void()> on_changed) {
@@ -745,6 +790,40 @@ const EngineVersionInfo* find_installed_engine(const std::wstring& id) {
 
 bool is_engine_loaded() {
     return g_loaded.load(std::memory_order_acquire);
+}
+
+bool has_local_bridge() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    discover_locked();
+    for (const auto& eng : g_engines) {
+        if (!eng.from_dependency) return true;
+    }
+    return false;
+}
+
+std::wstring protocol_uri_for_engine(const std::wstring& id, const std::wstring& action) {
+    std::wstring clean;
+    clean.reserve(id.size());
+    for (wchar_t ch : id) {
+        if ((ch >= L'A' && ch <= L'Z')) clean.push_back(static_cast<wchar_t>(ch - L'A' + L'a'));
+        else if ((ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9')) clean.push_back(ch);
+        else clean.push_back(L'-');
+    }
+    return L"mchorizon-engine-" + clean + L"://" + action;
+}
+
+std::wstring shared_data_root() {
+    try {
+        auto shared = ApplicationData::Current->GetPublisherCacheFolder(L"MCHorizon");
+        if (shared && shared->Path && shared->Path->Length() > 0) {
+            return shared->Path->Data();
+        }
+    } catch (...) {}
+    try {
+        return ApplicationData::Current->LocalFolder->Path->Data();
+    } catch (...) {
+        return {};
+    }
 }
 
 std::wstring loaded_engine_id() {
