@@ -1344,6 +1344,40 @@ inline void install_mod_async(
                     }
                 }
                 CloseHandle(h);
+                // Also sync into shared game\horizon-mods\ so the engine loads the installed mod immediately!
+                if (!is_shader) {
+                    const std::wstring game_dir = local + L"\\game";
+                    const std::wstring live_mods = game_dir + L"\\horizon-mods";
+                    CreateDirectoryW(game_dir.c_str(), nullptr);
+                    CreateDirectoryW(live_mods.c_str(), nullptr);
+                    const std::wstring live_path = live_mods + L"\\" + mod.id + L".hmod";
+                    CopyFile2(dest_path.c_str(), live_path.c_str(), nullptr);
+                    // Enable the newly installed mod in game\horizon-mods.txt (mod.<id>:true)
+                    const std::wstring mods_txt = game_dir + L"\\horizon-mods.txt";
+                    std::string id_utf8;
+                    for (wchar_t wc : mod.id) id_utf8.push_back(static_cast<char>(wc & 0x7F));
+                    std::string needle = "mod." + id_utf8 + ":";
+                    std::string existing;
+                    {
+                        HANDLE hr = CreateFile2(mods_txt.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+                        if (hr != INVALID_HANDLE_VALUE) {
+                            char rbuf[4096];
+                            DWORD rd = 0;
+                            while (ReadFile(hr, rbuf, sizeof(rbuf), &rd, nullptr) && rd > 0) existing.append(rbuf, rd);
+                            CloseHandle(hr);
+                        }
+                    }
+                    if (existing.find(needle) == std::string::npos) {
+                        if (!existing.empty() && existing.back() != '\n') existing.push_back('\n');
+                        existing += "mod." + id_utf8 + ":true\n";
+                        HANDLE hw = CreateFile2(mods_txt.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+                        if (hw != INVALID_HANDLE_VALUE) {
+                            DWORD wr = 0;
+                            WriteFile(hw, existing.data(), static_cast<DWORD>(existing.size()), &wr, nullptr);
+                            CloseHandle(hw);
+                        }
+                    }
+                }
                 on_status(L"Installed " + mod.name + L" v" + mod.version + L".");
             } catch (Platform::Exception^ ex) {
                 on_status(L"Mod install failed: " + std::wstring(ex->Message->Data()));
