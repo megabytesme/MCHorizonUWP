@@ -381,16 +381,26 @@ inline bool extract_zip_filtered(
         const std::wstring dest_file = dest_root + L"\\" + rel_w;
         detail::ensure_parent_dirs(dest_file);
         HANDLE out_h = CreateFile2(dest_file.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
-        if (out_h != INVALID_HANDLE_VALUE) {
-            size_t written_total = 0;
-            while (written_total < write_len) {
-                DWORD chunk = static_cast<DWORD>((std::min)(write_len - written_total, static_cast<size_t>(1 << 20)));
-                DWORD wr = 0;
-                if (!WriteFile(out_h, write_ptr + written_total, chunk, &wr, nullptr) || wr == 0) break;
-                written_total += wr;
-            }
-            CloseHandle(out_h);
+        if (out_h == INVALID_HANDLE_VALUE) {
+            const DWORD err = GetLastError();
+            CloseHandle(h);
+            error_out = L"Could not write extracted file (err=" + std::to_wstring(err) + L"): " + dest_file;
+            return false;
         }
+        size_t written_total = 0;
+        while (written_total < write_len) {
+            DWORD chunk = static_cast<DWORD>((std::min)(write_len - written_total, static_cast<size_t>(1 << 20)));
+            DWORD wr = 0;
+            if (!WriteFile(out_h, write_ptr + written_total, chunk, &wr, nullptr) || wr == 0) {
+                const DWORD err = GetLastError();
+                CloseHandle(out_h);
+                CloseHandle(h);
+                error_out = L"WriteFile failed (err=" + std::to_wstring(err) + L"): " + dest_file;
+                return false;
+            }
+            written_total += wr;
+        }
+        CloseHandle(out_h);
 
         ++extracted;
         if (on_progress && (extracted % 100 == 0 || ei + 1 == total_entries)) {
