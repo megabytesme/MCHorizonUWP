@@ -3660,7 +3660,7 @@ void refresh() {
         controller_card->Children->Append(action_button(L"Test controller", ref new RoutedEventHandler([](Platform::Object^, RoutedEventArgs^) { show_controller_test(); })));
         auto face_swap = ref new ToggleSwitch();
         face_swap->Header = L"Swap A/B and X/Y";
-        auto game_path = Platform::String::Concat(ApplicationData::Current->LocalFolder->Path, L"\\game");
+        auto game_path = Platform::String::Concat(ref new Platform::String(horizon_uwp::bridge::shared_data_root().c_str()), L"\\game");
         const auto face_swap_value = horizon_uwp_controller_face_swap(
             reinterpret_cast<const uint16_t*>(game_path->Data()), game_path->Length(), -1);
         face_swap->IsEnabled = face_swap_value >= 0;
@@ -5667,21 +5667,21 @@ protected:
         ThreadPool::RunAsync(ref new WorkItemHandler(horizon_mcp_preparation::work<IAsyncAction^>([](IAsyncAction^) {
             PROBE_STAGE(L"Worker started");
             horizon_uwp_trace_shell_event("initial game-session preparation started");
+#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
+            const std::wstring shared_base = horizon_uwp::bridge::shared_data_root();
+            auto local = !shared_base.empty()
+                ? ref new Platform::String(shared_base.c_str())
+                : ApplicationData::Current->LocalFolder->Path;
+#else
             auto local = ApplicationData::Current->LocalFolder->Path;
+#endif
             auto game = Platform::String::Concat(local, L"\\game");
+            CreateDirectoryW(game->Data(), nullptr);
             const int result = horizon_uwp_prepare(reinterpret_cast<const uint16_t*>(game->Data()), game->Length());
             char event[96];
             sprintf_s(event, "initial game-session preparation returned %d", result);
             horizon_uwp_trace_shell_event(event);
             if (result == 1) {
-                if (!pending_protocol_action.empty() && dispatcher) {
-                    const std::wstring act = pending_protocol_action;
-                    pending_protocol_action.clear();
-                    dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([act]() {
-                        if (act == L"play") choose(1, displayed_generation);
-                        else if (act == L"signin") choose(2, displayed_generation);
-                    }));
-                }
 #ifdef HORIZON_UWP_MCP
                 if(horizon_uwp_mcp_play_handoff_enabled()) {
                     const auto preparation=horizon_mcp_preparation::capture();
@@ -5816,8 +5816,35 @@ extern "C" int __cdecl horizon_uwp_dialog_show(const unsigned char* bytes, size_
             if (generation != prompt_generation.load()) return;
             try {
                 displayed_generation = generation; prompt_text = value; prompt_kind = kind;
-                if (kind == 0) { refresh(); try_pending_tile_launch(generation); }
-                else show_prompt_dialog(value, accounts, kind, generation);
+                if (!pending_protocol_action.empty()) {
+                    if (pending_protocol_action == L"play") {
+#ifdef HORIZON_UWP_HAS_SWAPCHAIN_PANEL
+                        if (launcher_content) launcher_content->Visibility = Visibility::Collapsed;
+                        if (game_loading_overlay) game_loading_overlay->Visibility = Visibility::Visible;
+                        if (game_loading_spinner) game_loading_spinner->IsActive = true;
+#endif
+                        if (kind == 9) {
+                            choose(2, generation);
+                        } else if (kind == 6) {
+                            choose(1, generation);
+                        } else if (kind == 0) {
+                            pending_protocol_action.clear();
+                            choose(1, generation);
+                        } else {
+                            show_prompt_dialog(value, accounts, kind, generation);
+                        }
+                    } else if (pending_protocol_action == L"signin" && kind == 0) {
+                        pending_protocol_action.clear();
+                        refresh();
+                        choose(2, generation);
+                    } else {
+                        if (kind == 0) { refresh(); try_pending_tile_launch(generation); }
+                        else show_prompt_dialog(value, accounts, kind, generation);
+                    }
+                } else {
+                    if (kind == 0) { refresh(); try_pending_tile_launch(generation); }
+                    else show_prompt_dialog(value, accounts, kind, generation);
+                }
 #ifdef HORIZON_UWP_MCP
                 if(horizon_uwp_mcp_play_handoff_enabled()){std::unique_lock<std::mutex> guard(prompt_choice_mutex,std::try_to_lock);if(guard.owns_lock())mcp_play_handoff.shown(generation);}
 #endif
