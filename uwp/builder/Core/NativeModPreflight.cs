@@ -19,6 +19,24 @@ public static class NativeModPreflight
         CancellationToken cancellationToken = default)
     {
         if (!Regex.IsMatch(horizonCommit, "^[0-9a-f]{40}$")) throw new InvalidDataException("The selected Horizon release has an invalid commit.");
+        // Modern horizon-mod-api builds (c666da0 / 26.3 and 02ad9d395 / 26.4.1) replaced retired native_hooks.rs.
+        if (HorizonModRegistry.SupportsModernModApi(sourceDirectory))
+        {
+            progress?.Report("Detected modern horizon-mod-api source; validating native-mod .hmod compatibility…");
+            var modernCatalog = await NativeModIndex.FetchCatalogAsync(cancellationToken);
+            var targetGame = NightlyUwp.MinecraftVersionFor(horizonCommit);
+            var modernResolved = modernCatalog.Mods.Select(listing =>
+            {
+                var compatible = listing.Versions.Where(v =>
+                    v.Game.Equals(targetGame, StringComparison.OrdinalIgnoreCase)
+                    && !v.BrokenCommits.Contains(horizonCommit, StringComparer.OrdinalIgnoreCase)).ToList();
+                var message = compatible.Count > 0
+                    ? $"Compatible with Horizon {horizonCommit[..7]} ({targetGame}) via horizon-mod-api."
+                    : $"No {targetGame} .hmod release matches Horizon {horizonCommit[..7]}.";
+                return listing with { CompatibleVersions = compatible, CompatibilityMessage = message };
+            }).ToArray();
+            return new(modernCatalog, horizonCommit, 2, modernResolved);
+        }
         var targetResolver = NativeModTargetResolver.Create(sourceDirectory);
         var sourceCompatibility = NativeModSourceCompatibility.Create(sourceDirectory);
         progress?.Report("Reading the selected Horizon release’s hook API…");

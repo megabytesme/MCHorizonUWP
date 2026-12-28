@@ -79,7 +79,7 @@ public static class NativeModIndex
                 foreach (var version in project.GetProperty("versions").EnumerateArray())
                 {
                     var game = version.GetProperty("game").GetString() ?? "";
-                    if (game != LocalRecipe.MinecraftVersion) continue;
+                    if (game != LocalRecipe.MinecraftVersion && game != NightlyUwp.December23MinecraftVersion) continue;
                     var file = version.GetProperty("file");
                     var fileName = file.GetProperty("name").GetString() ?? "";
                     var hash = file.GetProperty("sha256").GetString() ?? "";
@@ -87,7 +87,9 @@ public static class NativeModIndex
                     var url = file.TryGetProperty("url", out var urlJson) ? urlJson.GetString() ?? "" : "";
                     var size = file.TryGetProperty("size", out var sizeJson) && sizeJson.TryGetInt64(out var parsedSize) ? parsedSize : 0;
                     var api = version.TryGetProperty("api", out var apiJson) ? apiJson.GetString() ?? "" : "";
-                    if (!fileName.EndsWith(".hnmod", StringComparison.Ordinal) || hash.Length != 64 || !hash.All(char.IsAsciiHexDigit)
+                    var isModernHmod = fileName.EndsWith(".hmod", StringComparison.Ordinal);
+                    var isLegacyHnmod = fileName.EndsWith(".hnmod", StringComparison.Ordinal);
+                    if ((!isModernHmod && !isLegacyHnmod) || hash.Length != 64 || !hash.All(char.IsAsciiHexDigit)
                         || label.Length is < 1 or > 128 || !versionsSeen.Add(label))
                         throw new InvalidDataException("The native mod index has an invalid version.");
                     if (url.Length != 0 && (!Uri.TryCreate(url, UriKind.Absolute, out var parsedUrl) || parsedUrl.Scheme != Uri.UriSchemeHttps))

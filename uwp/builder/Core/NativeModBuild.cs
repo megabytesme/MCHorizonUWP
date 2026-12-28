@@ -25,6 +25,11 @@ internal static class NativeModBuild
         if (requested.Count > 100 || requested.Distinct(StringComparer.Ordinal).Count() != requested.Count)
             throw new InvalidDataException("The selected native-mod list is invalid.");
         if (!Regex.IsMatch(targetCommit, "^[0-9a-f]{40}$")) throw new InvalidDataException("The selected Horizon release has an invalid commit.");
+        if (HorizonModRegistry.SupportsModernModApi(source))
+        {
+            progress?.Report($"Horizon {targetCommit[..7]} uses modern horizon-mod-api static registration (no retired native_hooks.rs / horizon-mixins-cli).");
+            return source;
+        }
         progress?.Report($"Finding native-mod versions compatible with Horizon commit {targetCommit}.");
         using var transport = new CatalogTransport();
         var stager = await NativeBundleStager.CreateAsync(transport, Path.Combine(workspace, "native-download"), RuntimeInformation.ProcessArchitecture);

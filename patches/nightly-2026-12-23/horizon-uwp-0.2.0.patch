@@ -35064,7 +35064,7 @@ index fb3fc3f174..b22d646ad7 100644
      use super::*;
      use std::{
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
-index ddcede98d3..aa3827b28e 100644
+index ddcede98d3..713113eaf9 100644
 --- a/crates/horizon-client/src/entry.rs
 +++ b/crates/horizon-client/src/entry.rs
 @@ -8,6 +8,7 @@ pub(crate) mod runtime_environment;
@@ -35083,7 +35083,7 @@ index ddcede98d3..aa3827b28e 100644
  pub fn prepare() -> Startup {
      #[cfg(any(target_os = "linux", target_os = "macos", windows))]
      horizon_mod_package::holder::enter();
-@@ -50,6 +52,46 @@ pub fn prepare() -> Startup {
+@@ -50,6 +52,57 @@ pub fn prepare() -> Startup {
      }
  }
  
@@ -35111,6 +35111,17 @@ index ddcede98d3..aa3827b28e 100644
 +            rest.push(Argument::Value(argument.into(), value));
 +        }
 +    }
++    let mut versioned_mods = Vec::new();
++    let ver = horizon_core::version::VERSION_ID;
++    let mut mod_roots = vec![game_dir.join("mods").join(ver)];
++    if let Some(local_state) = game_dir.parent() {
++        mod_roots.push(local_state.join("mods").join(ver));
++    }
++    for root in mod_roots {
++        versioned_mods.extend(horizon_mod_package::find(&root));
++    }
++    versioned_mods.sort();
++    versioned_mods.dedup();
 +    let launch = LaunchArguments {
 +        context: ModSelectionContext {
 +            game_dir: game_dir.to_owned(),
@@ -35118,7 +35129,7 @@ index ddcede98d3..aa3827b28e 100644
 +                .filter(|path| !path.is_empty())
 +                .map(std::path::PathBuf::from)
 +                .unwrap_or_else(|| game_dir.to_owned()),
-+            dev_mods: Vec::new(),
++            dev_mods: versioned_mods,
 +        },
 +        rest,
 +    };
@@ -35130,7 +35141,7 @@ index ddcede98d3..aa3827b28e 100644
  /// Refuse startup if any merged copy could not be installed, before loading any mod.
  /// Cells cannot roll back: each copy merges all requesting rows, so stopping the whole
  /// start is how we ensure none of a refused mod's rows run.
-@@ -109,6 +151,7 @@ pub fn start<G>(
+@@ -109,6 +162,7 @@ pub fn start<G>(
      let Startup {
          launch,
          options,
@@ -35138,7 +35149,7 @@ index ddcede98d3..aa3827b28e 100644
          _capture,
      } = startup;
      runtime_environment::capture(&launch);
-@@ -263,11 +306,18 @@ pub fn start<G>(
+@@ -263,11 +317,18 @@ pub fn start<G>(
          }
          // Started from Explorer, the console window closes with the game:
          // keep the message on screen until it is read.
@@ -35158,7 +35169,7 @@ index ddcede98d3..aa3827b28e 100644
          std::process::exit(if usage {
              game::exit_code::USAGE
          } else {
-@@ -278,6 +328,7 @@ pub fn start<G>(
+@@ -278,6 +339,7 @@ pub fn start<G>(
      logging::flush();
      horizon_client::spans::startup::mark("stop.exit");
      // `/restart`: the world is saved; the supervisor reads this code as "start the game again".
@@ -41676,6 +41687,57 @@ index 0000000000..f4656d4951
 +        self.scene.as_ref().map_or(0, |scene| scene.section_count())
 +    }
 +}
+diff --git a/crates/horizon-client/src/save.rs b/crates/horizon-client/src/save.rs
+index 932b302c2b..c92cdbbd12 100644
+--- a/crates/horizon-client/src/save.rs
++++ b/crates/horizon-client/src/save.rs
+@@ -266,7 +266,27 @@ pub fn upgrade_older_world_with(
+     let Some(version) = saved_data_version(world) else {
+         return Ok(());
+     };
+-    if version >= i64::from(WORLD_DATA_VERSION)
++    if version > i64::from(WORLD_DATA_VERSION) {
++        let saved_name = downgraded_from(world).filter(|s| !s.is_empty());
++        return Err(match saved_name {
++            Some(name) => format!(
++                "{} was saved with newer version {name} (DataVersion {version}); \
++                 this build supports up to DataVersion {} and refuses to downgrade \
++                 to prevent world corruption.",
++                world.display(),
++                WORLD_DATA_VERSION
++            ),
++            None => format!(
++                "{} was saved with newer DataVersion {version}; \
++                 this build supports up to DataVersion {} and refuses to downgrade \
++                 to prevent world corruption.",
++                world.display(),
++                WORLD_DATA_VERSION
++            ),
++        }
++        .into());
++    }
++    if version == i64::from(WORLD_DATA_VERSION)
+         && !horizon_world::datafix::files::data_files_need_upgrade(world)
+     {
+         return Ok(());
+@@ -339,11 +359,14 @@ pub fn incompatible_version(world: &Path) -> Option<String> {
+ /// (`LevelVersion.parse`: no `Version` reads as 0, no `Id` as the current one).
+ pub fn downgraded_from(world: &Path) -> Option<String> {
+     let root = read_current_level_dat(world)?;
+-    let version = root.get("Data")?.get("Version");
+-    let id = version.map_or(0, |v| {
++    let data = root.get("Data")?;
++    let version = data.get("Version");
++    let version_id = version.map_or(0, |v| {
+         number(v.get("Id")).unwrap_or_else(|| i64::from(WORLD_DATA_VERSION))
+     });
+-    if id <= i64::from(WORLD_DATA_VERSION) {
++    let data_version = number(data.get("DataVersion")).unwrap_or(0);
++    if version_id <= i64::from(WORLD_DATA_VERSION) && data_version <= i64::from(WORLD_DATA_VERSION)
++    {
+         return None;
+     }
+     Some(saved_version_name(version))
 diff --git a/crates/horizon-client/src/server_packs.rs b/crates/horizon-client/src/server_packs.rs
 index adc22f57b4..9ae9cbcaa7 100644
 --- a/crates/horizon-client/src/server_packs.rs
@@ -42307,7 +42369,7 @@ index 4e5b989e6d..d490431762 100644
          crate::crash::Report {
              time: chrono::Local::now(),
 diff --git a/crates/horizon-client/src/title.rs b/crates/horizon-client/src/title.rs
-index 458fe26218..364839a3c7 100644
+index 458fe26218..4592b5d691 100644
 --- a/crates/horizon-client/src/title.rs
 +++ b/crates/horizon-client/src/title.rs
 @@ -498,6 +498,8 @@ pub enum Action {
@@ -42319,7 +42381,34 @@ index 458fe26218..364839a3c7 100644
      /// AccessibilityOnboardingScreen's Music & Sounds button.
      Sounds,
      /// The title's bottom text (`PlainTextButton`): `CreditsAndAttributionScreen`.
-@@ -3412,6 +3414,9 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
+@@ -2333,17 +2335,21 @@ impl Title {
+             });
+             return Action::None;
+         }
+-        // BackupStatus.DOWNGRADE: a world from a newer version asks for a backup too.
++        // Refuse downgrading worlds saved by a newer DataVersion to prevent chunk/item corruption.
+         if let Some(version) = crate::save::downgraded_from(&self.saves.join(&world.folder)) {
+             let version = if version.is_empty() {
+                 lang::get_or("selectWorld.versionUnknown", "unknown")
+             } else {
+                 version
+             };
+-            self.set_mode(Mode::BackupBeforeUpgrade {
+-                world,
+-                downgrade: Some(version),
+-                stem: None,
++            self.set_mode(Mode::Error {
++                message: translate(
++                    "selectWorld.incompatible.description",
++                    "This world cannot be opened in this version.\nIt was last played in newer version %s.",
++                    &[&version],
++                ),
++                return_to: Box::new(return_to),
++                alert: Some(Alert::Incompatible),
+             });
+             return Action::None;
+         }
+@@ -3412,6 +3418,9 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                  );
                  Action::None
              }
@@ -43573,7 +43662,7 @@ index 0000000000..6e56b162a9
 +}
 diff --git a/crates/horizon-mod-host/src/uwp.rs b/crates/horizon-mod-host/src/uwp.rs
 new file mode 100644
-index 0000000000..d85d43888b
+index 0000000000..617e6e2e05
 --- /dev/null
 +++ b/crates/horizon-mod-host/src/uwp.rs
 @@ -0,0 +1,283 @@
@@ -43656,10 +43745,9 @@ index 0000000000..d85d43888b
 +    horizon_client::entry::start(
 +        native,
 +        |native, launch| {
-+            let packages = horizon_mod_package::selection::StartupPackages::read(&[]);
 +            #[cfg(feature = "uwp-wasm")]
 +            {
-+                let mut wasm = horizon_mod_wasm::load_installed(
++                let (mut wasm, packages) = horizon_mod_wasm::load_installed(
 +                    launch,
 +                    &horizon_client::logging::player_dir(),
 +                );
@@ -43672,6 +43760,7 @@ index 0000000000..d85d43888b
 +            }
 +            #[cfg(not(feature = "uwp-wasm"))]
 +            {
++                let packages = horizon_mod_package::selection::StartupPackages::read(&[]);
 +                if let Err(err) = install_dispatch(native, launch, entries, &[]) {
 +                    log::error!("Horizon UWP mod dispatch failed: {err}");
 +                }
@@ -187176,7 +187265,7 @@ index 0000000000..b810963cfb
 +}
 diff --git a/uwp/game-bridge/src/lib.rs b/uwp/game-bridge/src/lib.rs
 new file mode 100644
-index 0000000000..4fc082deb9
+index 0000000000..e05ab9e829
 --- /dev/null
 +++ b/uwp/game-bridge/src/lib.rs
 @@ -0,0 +1,1415 @@
@@ -188532,7 +188621,7 @@ index 0000000000..4fc082deb9
 +        std::thread::scope(|scope| {
 +            std::thread::Builder::new()
 +                .name("Horizon game".into())
-+                .stack_size(horizon_mod_host::UWP_WASM_HOST_STACK)
++                .stack_size(140 * 1024 * 1024)
 +                .spawn_scoped(scope, move || {
 +                    #[cfg(feature = "mcp")]
 +                    let _preparation = mcp::preparation::Scope::enter_captured(preparation)
@@ -202925,10 +203014,10 @@ index 0000000000..567609b123
 +build/
 diff --git a/uwp/host/App.cpp b/uwp/host/App.cpp
 new file mode 100644
-index 0000000000..c4f328d51d
+index 0000000000..f65143b24e
 --- /dev/null
 +++ b/uwp/host/App.cpp
-@@ -0,0 +1,1492 @@
+@@ -0,0 +1,1533 @@
 +#if defined(_MSC_VER) && _MSC_VER >= 1940 && defined(WINAPI_FAMILY)
 +extern "C" __declspec(dllimport) char* __cdecl getenv(const char*);
 +extern "C" __declspec(dllimport) int __cdecl system(const char*);
@@ -202948,6 +203037,9 @@ index 0000000000..c4f328d51d
 +#include "../pregame/host/McpPreparationFlow.h"
 +#include "McpResourceCapture.h"
 +#include "Dx11Renderer.h"
++#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
++#include "BridgeLoader.h"
++#endif
 +#ifdef HORIZON_UWP_GAME_BRIDGE
 +#include "../window-bridge/CoreWindowEvents.h"
 +#include "ScreenshotStorage.h"
@@ -203309,22 +203401,49 @@ index 0000000000..c4f328d51d
 +        if (!local_path) throw std::length_error("Resource capture local path");
 +        CaptureBounds::text(local_path->Data(), local_path->Length(), CaptureBounds::path_units - 32);
 +    }
++    auto has_manifest = [](Platform::String^ candidate) -> bool {
++        auto manifest = Platform::String::Concat(candidate, ref new Platform::String(L"\\horizon-resources.json"));
++        HANDLE h = CreateFile2(manifest->Data(), GENERIC_READ,
++                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                               OPEN_EXISTING, nullptr);
++        if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); return true; }
++        return false;
++    };
++#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
++    const std::wstring active_ver = horizon_uwp::bridge::selected_engine_id();
++    if (!active_ver.empty() && active_ver != L"default") {
++        // 1. Version-specific LocalState\resources\<ver>
++        auto ver_local = Platform::String::Concat(
++            local_path, ref new Platform::String((L"\\resources\\" + active_ver).c_str()));
++        if (has_manifest(ver_local)) return ver_local;
++
++        // 2. Version-specific bundled engines\<ver>\resources
++        if (const auto* info = horizon_uwp::bridge::active_engine_info()) {
++            if (!info->resources_dir.empty()) {
++                auto ver_bundled = ref new Platform::String(info->resources_dir.c_str());
++                if (has_manifest(ver_bundled)) return ver_bundled;
++            }
++        }
++    }
++#endif
 +    auto resources = Platform::String::Concat(local_path, ref new Platform::String(L"\\resources"));
-+    auto manifest = Platform::String::Concat(resources, ref new Platform::String(L"\\horizon-resources.json"));
-+    HANDLE local_manifest = CreateFile2(manifest->Data(), GENERIC_READ,
-+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-+                                        OPEN_EXISTING, nullptr);
-+    if (local_manifest == INVALID_HANDLE_VALUE) {
++    if (!has_manifest(resources)) {
 +        auto installed = Windows::ApplicationModel::Package::Current->InstalledLocation->Path;
 +        if (capture_bounds) CaptureBounds::text(installed->Data(), installed->Length(), CaptureBounds::path_units - 32);
 +        resources = Platform::String::Concat(installed, ref new Platform::String(L"\\resources"));
 +        Platform::String^ framework_resources = nullptr;
++        Platform::String^ version_matched_framework = nullptr;
 +        auto dependencies = Windows::ApplicationModel::Package::Current->Dependencies;
 +        auto publisher = Windows::ApplicationModel::Package::Current->Id->Publisher;
 +        if (capture_bounds) {
 +            if (dependencies->Size > CaptureBounds::dependencies) throw std::length_error("Resource capture dependencies");
 +            CaptureBounds::text(publisher->Data(), publisher->Length(), CaptureBounds::identity_units);
 +        }
++#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
++        std::wstring ver_token = active_ver;
++        std::wstring ver_dash = active_ver;
++        for (wchar_t& ch : ver_dash) { if (ch == L'.') ch = L'-'; }
++#endif
 +        for (unsigned int index = 0; index < dependencies->Size; ++index) {
 +            if (capture_bounds && index >= CaptureBounds::dependencies) throw std::length_error("Resource capture dependencies");
 +            auto dependency = dependencies->GetAt(index);
@@ -203334,14 +203453,25 @@ index 0000000000..c4f328d51d
 +            if (wcsncmp(name->Data(), prefix, _countof(prefix) - 1) != 0) continue;
 +            if (capture_bounds) CaptureBounds::text(dependency->Id->Publisher->Data(), dependency->Id->Publisher->Length(), CaptureBounds::identity_units);
 +            if (wcscmp(dependency->Id->Publisher->Data(), publisher->Data()) != 0) continue;
-+            if (framework_resources != nullptr) throw ref new Platform::FailureException();
 +            if (capture_bounds) CaptureBounds::text(dependency->InstalledLocation->Path->Data(), dependency->InstalledLocation->Path->Length(), CaptureBounds::path_units - 32);
-+            framework_resources = Platform::String::Concat(
++            auto candidate = Platform::String::Concat(
 +                dependency->InstalledLocation->Path, ref new Platform::String(L"\\resources"));
++#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
++            if (!ver_token.empty() && ver_token != L"default") {
++                const std::wstring dep_name_str = name->Data();
++                if (dep_name_str.find(ver_token) != std::wstring::npos ||
++                    dep_name_str.find(ver_dash) != std::wstring::npos) {
++                    version_matched_framework = candidate;
++                }
++            }
++            if (framework_resources == nullptr) framework_resources = candidate;
++#else
++            if (framework_resources != nullptr) throw ref new Platform::FailureException();
++            framework_resources = candidate;
++#endif
 +        }
-+        if (framework_resources != nullptr) resources = framework_resources;
-+    } else {
-+        CloseHandle(local_manifest);
++        if (version_matched_framework != nullptr) resources = version_matched_framework;
++        else if (framework_resources != nullptr) resources = framework_resources;
 +    }
 +    return resources;
 +}
@@ -205499,6 +205629,899 @@ index 0000000000..8dec373709
 +Thanks to @1038april, @4404c, @ASOwnerYT, @Akirabane, @AltMugen, @CayMac97, @ClickingMaster, @CocofireHD, @Corbonat, @DUzzL, @Detimes, @DmytroChup, @Domanffe, @ErikKalikas, @GIGABAIT93, @GabrielNichols, @HrafnaValkyrja, @Joansitoh, @JustKarkat, @MSedgeMC, @NerfPhaselock, @Obstacleee, @OlaHulleberg, @Qwerner88880, @Ragbie, @SamsVT, @Slavik-85, @Sticky-Bug, @Stink-O, @TREYX77, @Teiwazik, @ThatCakeIsAPie, @TheMrZZ, @TiggerTakkyTTT, @TraiNguyenVan, @UMCEKO, @Vaspyyy, @Xmilon, @abit-foggy, @anweisen, @apeirs, @arismoko, @arslanarm, @breachato, @cristibctr, @dontstopgorkingit, @doodlyyousuf, @elythepreciouscat, @fy2ne, @gigamans442, @glitchsnake, @grkthegreat2018-bot, @hello23113, @iLostName, @itarqos5, @jedev3095, @k3yh, @kacpherek, @kaicsm, @levzzz5154, @loicpiller, @mariuslozo-boop, @martipops, @masa-masa-0314, @mitsa-ng, @mmmaarian03-crypto, @navinor, @oskal675-design, @oxi-does-dev, @ratuser1, @razzo715, @rdbtCVS, @readerkid, @reservedbytes, @sdraeger, @senjinthedragon, @sirrayi, @socksprox, @some-du6e, @spidercraft, @testatanucleare13-create, @xFedeT, @xMelonekMaX, @yosifdheef.
 +
 +Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
+diff --git a/uwp/host/BridgeLoader.cpp b/uwp/host/BridgeLoader.cpp
+new file mode 100644
+index 0000000000..813fad4010
+--- /dev/null
++++ b/uwp/host/BridgeLoader.cpp
+@@ -0,0 +1,832 @@
++#include "BridgeLoader.h"
++#include <windows.h>
++#include <windows.applicationmodel.h>
++#include <windows.storage.h>
++#ifdef HORIZON_UWP_MCP
++#include "../mcp/host/McpListener.h"
++#endif
++#include <algorithm>
++#include <atomic>
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <vector>
++
++using namespace Windows::ApplicationModel;
++using namespace Windows::Foundation;
++using namespace Windows::Storage;
++
++namespace horizon_uwp::bridge {
++namespace {
++
++struct BridgeApi {
++    // Core exports (game-bridge-exports.def)
++    int32_t(__cdecl* controller_face_swap)(const uint16_t*, size_t, int32_t) = nullptr;
++    unsigned(__cdecl* controller_navigation_read)() = nullptr;
++    void(__cdecl* controller_navigation_stop)() = nullptr;
++    size_t(__cdecl* controller_test_read)(unsigned char*, size_t) = nullptr;
++    void(__cdecl* controller_test_stop)() = nullptr;
++    int32_t(__cdecl* telemetry_state)(const uint16_t*, size_t, uint32_t*, int32_t*) = nullptr;
++    int32_t(__cdecl* telemetry_save)(const uint16_t*, size_t, uint32_t) = nullptr;
++    int32_t(__cdecl* telemetry_delete)(const uint16_t*, size_t) = nullptr;
++    int32_t(__cdecl* bug_report_submit)(const uint16_t*, size_t, const uint16_t*, size_t, const uint16_t*, size_t, int32_t) = nullptr;
++    size_t(__cdecl* port_ref)(unsigned char*, size_t) = nullptr;
++    int(__cdecl* prepare)(const uint16_t*, size_t) = nullptr;
++    int32_t(__cdecl* prepare_native_renderer)() = nullptr;
++    int(__cdecl* probe_renderer)(void*, unsigned, unsigned, unsigned) = nullptr;
++    size_t(__cdecl* release_label)(unsigned char*, size_t) = nullptr;
++    int32_t(__cdecl* run)(const uint16_t*, size_t, const uint16_t*, size_t) = nullptr;
++    int32_t(__cdecl* run_prepared)(const uint16_t*, size_t, const uint16_t*, size_t, uint32_t) = nullptr;
++    ptrdiff_t(__cdecl* server_icon_read)(const uint16_t*, size_t, const uint8_t*, size_t, uint8_t*, size_t) = nullptr;
++    int32_t(__cdecl* server_list_add)(const uint16_t*, size_t, const uint8_t*, size_t, const uint8_t*, size_t) = nullptr;
++    ptrdiff_t(__cdecl* server_list_read)(const uint16_t*, size_t, uint8_t*, size_t) = nullptr;
++    int32_t(__cdecl* server_list_remove)(const uint16_t*, size_t, const uint8_t*, size_t) = nullptr;
++    ptrdiff_t(__cdecl* server_status)(const uint8_t*, size_t, uint8_t*, size_t) = nullptr;
++    size_t(__cdecl* upstream_ref)(unsigned char*, size_t) = nullptr;
++    size_t(__cdecl* upstream_release)(unsigned char*, size_t) = nullptr;
++    ptrdiff_t(__cdecl* world_summary)(const uint16_t*, size_t, uint8_t*, size_t) = nullptr;
++
++#ifdef HORIZON_UWP_MCP
++    // MCP exports (game-bridge-mcp-exports.def)
++    void(__cdecl* mcp_connection)(void*, void*, horizon_mcp_read_fn, horizon_mcp_write_fn) = nullptr;
++    void(__cdecl* mcp_activate)() = nullptr;
++    int32_t(__cdecl* mcp_oauth_ready)() = nullptr;
++    int32_t(__cdecl* mcp_register_ui_thread)() = nullptr;
++    int32_t(__cdecl* mcp_prepare_settings)(const uint16_t*, size_t) = nullptr;
++    void(__cdecl* mcp_revoke)() = nullptr;
++    int32_t(__cdecl* mcp_revoke_checked)() = nullptr;
++    int32_t(__cdecl* mcp_game_quiescent)() = nullptr;
++    void(__cdecl* mcp_close_fast)() = nullptr;
++    int32_t(__cdecl* mcp_scoped_mode)() = nullptr;
++    int32_t(__cdecl* mcp_scoped_active)() = nullptr;
++    int32_t(__cdecl* mcp_prepare_activation)(const uint16_t*, size_t, void**) = nullptr;
++    int32_t(__cdecl* mcp_activate_checked)(void*) = nullptr;
++    void(__cdecl* mcp_discard_activation)(void*) = nullptr;
++    const void*(__cdecl* mcp_preparation_acquire)() = nullptr;
++    void(__cdecl* mcp_preparation_release)(const void*) = nullptr;
++    int(__cdecl* mcp_preparation_current)(const void*) = nullptr;
++    int(__cdecl* mcp_preparation_closed)() = nullptr;
++    void(__cdecl* mcp_preparation_fail)() = nullptr;
++    const void*(__cdecl* mcp_continuation_capture)() = nullptr;
++    const void*(__cdecl* mcp_continuation_retain)(const void*) = nullptr;
++    int(__cdecl* mcp_continuation_current)(const void*) = nullptr;
++    int(__cdecl* mcp_continuation_current_on_ui)(const void*) = nullptr;
++    int(__cdecl* mcp_continuation_preparation_matches)(const void*, const void*) = nullptr;
++    void(__cdecl* mcp_continuation_release)(const void*) = nullptr;
++    int(__cdecl* mcp_play_handoff_enabled)() = nullptr;
++    int(__cdecl* mcp_prepared_play_owner)(const void*, const void**) = nullptr;
++    int(__cdecl* mcp_prepared_play_current)(const void*, const void*) = nullptr;
++    int(__cdecl* mcp_prepared_play_discard)(const void*, const void*) = nullptr;
++    int(__cdecl* mcp_destructive_begin)(void**) = nullptr;
++    int(__cdecl* mcp_destructive_ready)(const void*) = nullptr;
++    void(__cdecl* mcp_destructive_end)(void*, int) = nullptr;
++#endif
++};
++
++std::mutex g_mutex;
++std::vector<EngineVersionInfo> g_engines;
++bool g_discovered = false;
++std::wstring g_selected_id;
++std::wstring g_loaded_id;
++std::wstring g_last_error;
++HMODULE g_module = nullptr;
++BridgeApi g_api{};
++std::atomic<bool> g_loaded{false};
++
++bool file_exists(const std::wstring& path) {
++    WIN32_FILE_ATTRIBUTE_DATA data{};
++    return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) != 0 &&
++           (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
++}
++
++bool dir_exists(const std::wstring& path) {
++    WIN32_FILE_ATTRIBUTE_DATA data{};
++    return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) != 0 &&
++           (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
++}
++
++std::wstring trim_ascii(const std::string& raw) {
++    size_t start = 0;
++    while (start < raw.size() && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n')) {
++        ++start;
++    }
++    size_t end = raw.size();
++    while (end > start && (raw[end - 1] == ' ' || raw[end - 1] == '\t' || raw[end - 1] == '\r' || raw[end - 1] == '\n')) {
++        --end;
++    }
++    std::wstring out;
++    out.reserve(end - start);
++    for (size_t i = start; i < end; ++i) {
++        if (static_cast<unsigned char>(raw[i]) < 128) {
++            out.push_back(static_cast<wchar_t>(raw[i]));
++        }
++    }
++    return out;
++}
++
++std::wstring read_small_text_file(const std::wstring& path) {
++    HANDLE file = CreateFile2(path.c_str(), GENERIC_READ,
++                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                              OPEN_EXISTING, nullptr);
++    if (file == INVALID_HANDLE_VALUE) return {};
++    char buffer[256] = {};
++    DWORD read = 0;
++    const BOOL ok = ReadFile(file, buffer, sizeof(buffer) - 1, &read, nullptr);
++    CloseHandle(file);
++    if (!ok || read == 0) return {};
++    return trim_ascii(std::string(buffer, buffer + read));
++}
++
++void write_small_text_file(const std::wstring& path, const std::wstring& text) {
++    HANDLE file = CreateFile2(path.c_str(), GENERIC_WRITE,
++                              FILE_SHARE_READ | FILE_SHARE_WRITE,
++                              CREATE_ALWAYS, nullptr);
++    if (file == INVALID_HANDLE_VALUE) return;
++    std::string utf8;
++    utf8.reserve(text.size() + 1);
++    for (wchar_t ch : text) {
++        if (ch < 128) utf8.push_back(static_cast<char>(ch));
++    }
++    utf8.push_back('\n');
++    DWORD written = 0;
++    WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
++    CloseHandle(file);
++}
++
++std::wstring format_display_name(const std::wstring& id, bool from_dependency) {
++    std::wstring label;
++    if (id == L"26.3") {
++        label = L"26.3 (Mod Ecosystem Final)";
++    } else if (id == L"26.4.1") {
++        label = L"26.4.1 (Latest)";
++    } else if (id == L"default") {
++        label = L"Bundled Horizon Engine";
++    } else {
++        label = id;
++    }
++    if (from_dependency) {
++        label += L" [Optional Package]";
++    }
++    return label;
++}
++
++std::wstring find_bridge_dll_in_dir(const std::wstring& dir) {
++    const std::wstring standard = dir + L"\\horizon_uwp_game_bridge.dll";
++    if (file_exists(standard)) return L"horizon_uwp_game_bridge.dll";
++
++    WIN32_FIND_DATAW find_data{};
++    HANDLE find = FindFirstFileExW((dir + L"\\horizon_bridge_*.dll").c_str(),
++                                   FindExInfoBasic, &find_data, FindExSearchNameMatch, nullptr, 0);
++    if (find != INVALID_HANDLE_VALUE) {
++        std::wstring found = find_data.cFileName;
++        FindClose(find);
++        return found;
++    }
++    return {};
++}
++
++bool has_engine_id(const std::vector<EngineVersionInfo>& engines, const std::wstring& id) {
++    for (const auto& entry : engines) {
++        if (entry.id == id) return true;
++    }
++    return false;
++}
++
++void scan_engines_dir(const std::wstring& root_path, bool is_packaged_relative,
++                      bool from_dependency, std::vector<EngineVersionInfo>& out) {
++    const std::wstring engines_root = root_path + L"\\engines";
++    if (!dir_exists(engines_root)) return;
++
++    WIN32_FIND_DATAW find_data{};
++    HANDLE find = FindFirstFileExW((engines_root + L"\\*").c_str(),
++                                   FindExInfoBasic, &find_data, FindExSearchNameMatch, nullptr, 0);
++    if (find == INVALID_HANDLE_VALUE) return;
++    do {
++        if ((find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) continue;
++        std::wstring ver = find_data.cFileName;
++        if (ver == L"." || ver == L"..") continue;
++        const std::wstring ver_dir = engines_root + L"\\" + ver;
++        const std::wstring dll_name = find_bridge_dll_in_dir(ver_dir);
++        if (dll_name.empty()) continue;
++        if (has_engine_id(out, ver)) continue;
++
++        EngineVersionInfo info{};
++        info.id = ver;
++        info.display_name = format_display_name(ver, from_dependency);
++        info.is_packaged_relative = true;
++        info.from_dependency = from_dependency;
++        info.dll_path = L"engines\\" + ver + L"\\" + dll_name;
++        const std::wstring res_dir = ver_dir + L"\\resources";
++        if (file_exists(res_dir + L"\\horizon-resources.json")) {
++            info.resources_dir = res_dir;
++        }
++        out.push_back(std::move(info));
++    } while (FindNextFileW(find, &find_data) != 0);
++    FindClose(find);
++}
++
++std::wstring version_from_package_name(const std::wstring& pkg_name) {
++    const wchar_t* prefix = L"Horizon.Engine.";
++    const size_t prefix_len = wcslen(prefix);
++    if (pkg_name.size() <= prefix_len || pkg_name.compare(0, prefix_len, prefix) != 0) {
++        return {};
++    }
++    std::wstring tail = pkg_name.substr(prefix_len);
++    for (wchar_t& ch : tail) {
++        if (ch == L'-' || ch == L'_') ch = L'.';
++    }
++    return tail;
++}
++
++void discover_locked() {
++    if (g_discovered) return;
++    g_discovered = true;
++    g_engines.clear();
++
++    try {
++        auto current_pkg = Package::Current;
++        const std::wstring installed = current_pkg->InstalledLocation->Path->Data();
++        const std::wstring publisher = current_pkg->Id->Publisher->Data();
++
++        // 1. Bundled multi-version layout: InstalledLocation\engines\<ver>\horizon_uwp_game_bridge.dll
++        scan_engines_dir(installed, true, false, g_engines);
++
++        // 2. Modular Optional Packages / Framework dependencies via Package::Current->Dependencies
++        auto deps = current_pkg->Dependencies;
++        for (unsigned i = 0; i < deps->Size; ++i) {
++            auto dep = deps->GetAt(i);
++            const std::wstring dep_pub = dep->Id->Publisher->Data();
++            if (dep_pub != publisher) continue;
++            const std::wstring dep_name = dep->Id->Name->Data();
++            const std::wstring dep_root = dep->InstalledLocation->Path->Data();
++
++            // Check engines\<ver>\... inside dependency
++            scan_engines_dir(dep_root, false, true, g_engines);
++
++            // Check root-level bridge DLL inside a Horizon.Engine.<ver> optional/framework package
++            const std::wstring root_dll = find_bridge_dll_in_dir(dep_root);
++            if (!root_dll.empty()) {
++                std::wstring ver = read_small_text_file(dep_root + L"\\engine-version.txt");
++                if (ver.empty()) ver = version_from_package_name(dep_name);
++                if (ver.empty()) ver = dep_name;
++                if (!has_engine_id(g_engines, ver)) {
++                    EngineVersionInfo info{};
++                    info.id = ver;
++                    info.display_name = format_display_name(ver, true);
++                    info.is_packaged_relative = true;
++                    info.from_dependency = true;
++                    info.dll_path = root_dll;
++                    const std::wstring res_dir = dep_root + L"\\resources";
++                    if (file_exists(res_dir + L"\\horizon-resources.json")) {
++                        info.resources_dir = res_dir;
++                    }
++                    g_engines.push_back(std::move(info));
++                }
++            }
++        }
++
++        // 3. Single-version root fallback: InstalledLocation\horizon_uwp_game_bridge.dll
++        const std::wstring root_dll = find_bridge_dll_in_dir(installed);
++        if (!root_dll.empty() && g_engines.empty()) {
++            std::wstring ver = read_small_text_file(installed + L"\\engine-version.txt");
++            if (ver.empty()) ver = L"default";
++            EngineVersionInfo info{};
++            info.id = ver;
++            info.display_name = format_display_name(ver, false);
++            info.is_packaged_relative = true;
++            info.from_dependency = false;
++            info.dll_path = root_dll;
++            const std::wstring res_dir = installed + L"\\resources";
++            if (file_exists(res_dir + L"\\horizon-resources.json")) {
++                info.resources_dir = res_dir;
++            }
++            g_engines.push_back(std::move(info));
++        }
++
++        std::sort(g_engines.begin(), g_engines.end(),
++                  [](const EngineVersionInfo& a, const EngineVersionInfo& b) {
++                      return a.id < b.id;
++                  });
++    } catch (...) {
++        // Leave whatever was discovered.
++    }
++
++    // Resolve persisted selection:
++    // Priority 1: LocalState\selected-engine.txt (automation / MCP / Device Portal friendly)
++    // Priority 2: LocalSettings["selected-engine-version"]
++    // Priority 3: "26.4.1" if available, otherwise first available engine.
++    std::wstring candidate;
++    try {
++        const std::wstring local_path = ApplicationData::Current->LocalFolder->Path->Data();
++        candidate = read_small_text_file(local_path + L"\\selected-engine.txt");
++        if (candidate.empty()) {
++            auto values = ApplicationData::Current->LocalSettings->Values;
++            if (values->HasKey(L"selected-engine-version")) {
++                auto obj = values->Lookup(L"selected-engine-version");
++                auto str = dynamic_cast<Platform::String^>(obj);
++                if (str && str->Length() > 0) {
++                    candidate = str->Data();
++                }
++            }
++        }
++    } catch (...) {}
++
++    if (!candidate.empty() && has_engine_id(g_engines, candidate)) {
++        g_selected_id = candidate;
++    } else if (has_engine_id(g_engines, L"26.4.1")) {
++        g_selected_id = L"26.4.1";
++    } else if (!g_engines.empty()) {
++        g_selected_id = g_engines.front().id;
++    }
++}
++
++const EngineVersionInfo* find_engine_locked(const std::wstring& id) {
++    for (const auto& entry : g_engines) {
++        if (entry.id == id) return &entry;
++    }
++    return g_engines.empty() ? nullptr : &g_engines.front();
++}
++
++template <typename Fn>
++bool resolve_proc(HMODULE mod, const char* name, Fn& out, bool required = true) {
++    FARPROC proc = GetProcAddress(mod, name);
++    if (!proc) {
++        if (required) {
++            g_last_error = L"Missing required bridge export: ";
++            for (const char* p = name; *p; ++p) g_last_error.push_back(static_cast<wchar_t>(*p));
++        }
++        return !required;
++    }
++    out = reinterpret_cast<Fn>(proc);
++    return true;
++}
++
++bool load_locked() {
++    if (g_loaded.load(std::memory_order_acquire)) return true;
++    discover_locked();
++    const EngineVersionInfo* target = find_engine_locked(g_selected_id);
++    if (!target) {
++        g_last_error = L"No Horizon engine bridge DLL was found in this package or its dependencies.";
++        return false;
++    }
++
++    // LoadPackagedLibrary searches both the main package and all installed
++    // Framework / OptionalPackage dependencies cleanly on Windows 10 Mobile & Desktop.
++    HMODULE mod = LoadPackagedLibrary(target->dll_path.c_str(), 0);
++    if (!mod) {
++        const DWORD err = GetLastError();
++        wchar_t buf[256];
++        swprintf_s(buf, L"Failed to load bridge DLL '%ls' (Win32 error 0x%08X).",
++                   target->dll_path.c_str(), static_cast<unsigned>(err));
++        g_last_error = buf;
++        return false;
++    }
++
++    BridgeApi api{};
++    bool ok = true;
++    ok &= resolve_proc(mod, "horizon_uwp_controller_face_swap", api.controller_face_swap);
++    ok &= resolve_proc(mod, "horizon_uwp_controller_navigation_read", api.controller_navigation_read);
++    ok &= resolve_proc(mod, "horizon_uwp_controller_navigation_stop", api.controller_navigation_stop);
++    ok &= resolve_proc(mod, "horizon_uwp_controller_test_read", api.controller_test_read);
++    ok &= resolve_proc(mod, "horizon_uwp_controller_test_stop", api.controller_test_stop);
++    ok &= resolve_proc(mod, "horizon_uwp_telemetry_state", api.telemetry_state);
++    ok &= resolve_proc(mod, "horizon_uwp_telemetry_save", api.telemetry_save);
++    ok &= resolve_proc(mod, "horizon_uwp_telemetry_delete", api.telemetry_delete);
++    ok &= resolve_proc(mod, "horizon_uwp_bug_report_submit", api.bug_report_submit);
++    ok &= resolve_proc(mod, "horizon_uwp_port_ref", api.port_ref);
++    ok &= resolve_proc(mod, "horizon_uwp_prepare", api.prepare);
++    ok &= resolve_proc(mod, "horizon_uwp_prepare_native_renderer", api.prepare_native_renderer);
++    ok &= resolve_proc(mod, "horizon_uwp_probe_renderer", api.probe_renderer);
++    ok &= resolve_proc(mod, "horizon_uwp_release_label", api.release_label);
++    ok &= resolve_proc(mod, "horizon_uwp_run", api.run);
++    ok &= resolve_proc(mod, "horizon_uwp_run_prepared", api.run_prepared);
++    ok &= resolve_proc(mod, "horizon_uwp_server_icon_read", api.server_icon_read);
++    ok &= resolve_proc(mod, "horizon_uwp_server_list_add", api.server_list_add);
++    ok &= resolve_proc(mod, "horizon_uwp_server_list_read", api.server_list_read);
++    ok &= resolve_proc(mod, "horizon_uwp_server_list_remove", api.server_list_remove);
++    ok &= resolve_proc(mod, "horizon_uwp_server_status", api.server_status);
++    ok &= resolve_proc(mod, "horizon_uwp_upstream_ref", api.upstream_ref);
++    ok &= resolve_proc(mod, "horizon_uwp_upstream_release", api.upstream_release);
++    ok &= resolve_proc(mod, "horizon_uwp_world_summary", api.world_summary);
++
++#ifdef HORIZON_UWP_MCP
++    // MCP exports are optional if a non-MCP bridge DLL is loaded into an MCP-capable host.
++    resolve_proc(mod, "horizon_uwp_mcp_connection", api.mcp_connection, false);
++    resolve_proc(mod, "horizon_uwp_mcp_activate", api.mcp_activate, false);
++    resolve_proc(mod, "horizon_uwp_mcp_oauth_ready", api.mcp_oauth_ready, false);
++    resolve_proc(mod, "horizon_uwp_mcp_register_ui_thread", api.mcp_register_ui_thread, false);
++    resolve_proc(mod, "horizon_uwp_mcp_prepare_settings", api.mcp_prepare_settings, false);
++    resolve_proc(mod, "horizon_uwp_mcp_revoke", api.mcp_revoke, false);
++    resolve_proc(mod, "horizon_uwp_mcp_revoke_checked", api.mcp_revoke_checked, false);
++    resolve_proc(mod, "horizon_uwp_mcp_game_quiescent", api.mcp_game_quiescent, false);
++    resolve_proc(mod, "horizon_uwp_mcp_close_fast", api.mcp_close_fast, false);
++    resolve_proc(mod, "horizon_uwp_mcp_scoped_mode", api.mcp_scoped_mode, false);
++    resolve_proc(mod, "horizon_uwp_mcp_scoped_active", api.mcp_scoped_active, false);
++    resolve_proc(mod, "horizon_uwp_mcp_prepare_activation", api.mcp_prepare_activation, false);
++    resolve_proc(mod, "horizon_uwp_mcp_activate_checked", api.mcp_activate_checked, false);
++    resolve_proc(mod, "horizon_uwp_mcp_discard_activation", api.mcp_discard_activation, false);
++    resolve_proc(mod, "horizon_uwp_mcp_preparation_acquire", api.mcp_preparation_acquire, false);
++    resolve_proc(mod, "horizon_uwp_mcp_preparation_release", api.mcp_preparation_release, false);
++    resolve_proc(mod, "horizon_uwp_mcp_preparation_current", api.mcp_preparation_current, false);
++    resolve_proc(mod, "horizon_uwp_mcp_preparation_closed", api.mcp_preparation_closed, false);
++    resolve_proc(mod, "horizon_uwp_mcp_preparation_fail", api.mcp_preparation_fail, false);
++    resolve_proc(mod, "horizon_uwp_mcp_continuation_capture", api.mcp_continuation_capture, false);
++    resolve_proc(mod, "horizon_uwp_mcp_continuation_retain", api.mcp_continuation_retain, false);
++    resolve_proc(mod, "horizon_uwp_mcp_continuation_current", api.mcp_continuation_current, false);
++    resolve_proc(mod, "horizon_uwp_mcp_continuation_current_on_ui", api.mcp_continuation_current_on_ui, false);
++    resolve_proc(mod, "horizon_uwp_mcp_continuation_preparation_matches", api.mcp_continuation_preparation_matches, false);
++    resolve_proc(mod, "horizon_uwp_mcp_continuation_release", api.mcp_continuation_release, false);
++    resolve_proc(mod, "horizon_uwp_mcp_play_handoff_enabled", api.mcp_play_handoff_enabled, false);
++    resolve_proc(mod, "horizon_uwp_mcp_prepared_play_owner", api.mcp_prepared_play_owner, false);
++    resolve_proc(mod, "horizon_uwp_mcp_prepared_play_current", api.mcp_prepared_play_current, false);
++    resolve_proc(mod, "horizon_uwp_mcp_prepared_play_discard", api.mcp_prepared_play_discard, false);
++    resolve_proc(mod, "horizon_uwp_mcp_destructive_begin", api.mcp_destructive_begin, false);
++    resolve_proc(mod, "horizon_uwp_mcp_destructive_ready", api.mcp_destructive_ready, false);
++    resolve_proc(mod, "horizon_uwp_mcp_destructive_end", api.mcp_destructive_end, false);
++#endif
++
++    if (!ok) {
++        FreeLibrary(mod);
++        return false;
++    }
++
++    g_module = mod;
++    g_api = api;
++    g_loaded_id = target->id;
++    g_last_error.clear();
++    g_loaded.store(true, std::memory_order_release);
++    return true;
++}
++
++size_t copy_ascii_label(const std::wstring& src, unsigned char* buffer, size_t capacity) {
++    if (!buffer || capacity == 0) return 0;
++    const size_t n = (std::min)(src.size(), capacity);
++    for (size_t i = 0; i < n; ++i) {
++        buffer[i] = static_cast<unsigned char>(src[i] < 128 ? src[i] : L'?');
++    }
++    return n;
++}
++
++} // namespace
++
++const std::vector<EngineVersionInfo>& discover_engines() {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    discover_locked();
++    return g_engines;
++}
++
++std::wstring selected_engine_id() {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    discover_locked();
++    return g_selected_id;
++}
++
++bool select_engine_id(const std::wstring& id) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    discover_locked();
++    if (!has_engine_id(g_engines, id)) return false;
++    g_selected_id = id;
++    try {
++        auto values = ApplicationData::Current->LocalSettings->Values;
++        values->Insert(L"selected-engine-version", ref new Platform::String(id.c_str()));
++        const std::wstring local_path = ApplicationData::Current->LocalFolder->Path->Data();
++        write_small_text_file(local_path + L"\\selected-engine.txt", id);
++    } catch (...) {}
++    return !g_loaded.load(std::memory_order_acquire) || g_loaded_id == id;
++}
++
++bool is_engine_loaded() {
++    return g_loaded.load(std::memory_order_acquire);
++}
++
++std::wstring loaded_engine_id() {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    return g_loaded_id;
++}
++
++const EngineVersionInfo* active_engine_info() {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    discover_locked();
++    if (g_loaded.load(std::memory_order_acquire) && !g_loaded_id.empty()) {
++        return find_engine_locked(g_loaded_id);
++    }
++    return find_engine_locked(g_selected_id);
++}
++
++bool ensure_loaded() {
++    if (g_loaded.load(std::memory_order_acquire)) return true;
++    std::lock_guard<std::mutex> lock(g_mutex);
++    return load_locked();
++}
++
++std::wstring last_error() {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    return g_last_error;
++}
++
++} // namespace horizon_uwp::bridge
++
++// ============================================================================
++// Dynamic extern "C" forwarding thunks (replaces static horizon_uwp_game_bridge.dll.lib)
++// ============================================================================
++
++extern "C" {
++
++int32_t __cdecl horizon_uwp_controller_face_swap(const uint16_t* a, size_t b, int32_t c) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.controller_face_swap) return -1;
++    return horizon_uwp::bridge::g_api.controller_face_swap(a, b, c);
++}
++
++unsigned __cdecl horizon_uwp_controller_navigation_read() {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.controller_navigation_read) return 0;
++    return horizon_uwp::bridge::g_api.controller_navigation_read();
++}
++
++void __cdecl horizon_uwp_controller_navigation_stop() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.controller_navigation_stop) return;
++    horizon_uwp::bridge::g_api.controller_navigation_stop();
++}
++
++size_t __cdecl horizon_uwp_controller_test_read(unsigned char* a, size_t b) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.controller_test_read) return 0;
++    return horizon_uwp::bridge::g_api.controller_test_read(a, b);
++}
++
++void __cdecl horizon_uwp_controller_test_stop() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.controller_test_stop) return;
++    horizon_uwp::bridge::g_api.controller_test_stop();
++}
++
++int32_t __cdecl horizon_uwp_telemetry_state(const uint16_t* a, size_t b, uint32_t* c, int32_t* d) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.telemetry_state) return -1;
++    return horizon_uwp::bridge::g_api.telemetry_state(a, b, c, d);
++}
++
++int32_t __cdecl horizon_uwp_telemetry_save(const uint16_t* a, size_t b, uint32_t c) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.telemetry_save) return -1;
++    return horizon_uwp::bridge::g_api.telemetry_save(a, b, c);
++}
++
++int32_t __cdecl horizon_uwp_telemetry_delete(const uint16_t* a, size_t b) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.telemetry_delete) return -1;
++    return horizon_uwp::bridge::g_api.telemetry_delete(a, b);
++}
++
++int32_t __cdecl horizon_uwp_bug_report_submit(
++    const uint16_t* a, size_t b, const uint16_t* c, size_t d, const uint16_t* e, size_t f, int32_t g) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.bug_report_submit) return -1;
++    return horizon_uwp::bridge::g_api.bug_report_submit(a, b, c, d, e, f, g);
++}
++
++size_t __cdecl horizon_uwp_port_ref(unsigned char* a, size_t b) {
++    if (horizon_uwp::bridge::is_engine_loaded() && horizon_uwp::bridge::g_api.port_ref) {
++        return horizon_uwp::bridge::g_api.port_ref(a, b);
++    }
++    return horizon_uwp::bridge::copy_ascii_label(L"unified", a, b);
++}
++
++int __cdecl horizon_uwp_prepare(const uint16_t* a, size_t b) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.prepare) return -1;
++    return horizon_uwp::bridge::g_api.prepare(a, b);
++}
++
++int32_t __cdecl horizon_uwp_prepare_native_renderer() {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.prepare_native_renderer) return -1;
++    return horizon_uwp::bridge::g_api.prepare_native_renderer();
++}
++
++int __cdecl horizon_uwp_probe_renderer(void* a, unsigned b, unsigned c, unsigned d) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.probe_renderer) return 0;
++    return horizon_uwp::bridge::g_api.probe_renderer(a, b, c, d);
++}
++
++size_t __cdecl horizon_uwp_release_label(unsigned char* a, size_t b) {
++    if (horizon_uwp::bridge::is_engine_loaded() && horizon_uwp::bridge::g_api.release_label) {
++        return horizon_uwp::bridge::g_api.release_label(a, b);
++    }
++    const auto id = horizon_uwp::bridge::selected_engine_id();
++    return horizon_uwp::bridge::copy_ascii_label(id.empty() ? L"MCHorizonUWP" : (L"Horizon " + id), a, b);
++}
++
++int32_t __cdecl horizon_uwp_run(const uint16_t* a, size_t b, const uint16_t* c, size_t d) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.run) return -1;
++    return horizon_uwp::bridge::g_api.run(a, b, c, d);
++}
++
++int32_t __cdecl horizon_uwp_run_prepared(
++    const uint16_t* a, size_t b, const uint16_t* c, size_t d, uint32_t e) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.run_prepared) return -1;
++    return horizon_uwp::bridge::g_api.run_prepared(a, b, c, d, e);
++}
++
++ptrdiff_t __cdecl horizon_uwp_server_icon_read(
++    const uint16_t* a, size_t b, const uint8_t* c, size_t d, uint8_t* e, size_t f) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.server_icon_read) return -1;
++    return horizon_uwp::bridge::g_api.server_icon_read(a, b, c, d, e, f);
++}
++
++int32_t __cdecl horizon_uwp_server_list_add(
++    const uint16_t* a, size_t b, const uint8_t* c, size_t d, const uint8_t* e, size_t f) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.server_list_add) return -1;
++    return horizon_uwp::bridge::g_api.server_list_add(a, b, c, d, e, f);
++}
++
++ptrdiff_t __cdecl horizon_uwp_server_list_read(const uint16_t* a, size_t b, uint8_t* c, size_t d) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.server_list_read) return -1;
++    return horizon_uwp::bridge::g_api.server_list_read(a, b, c, d);
++}
++
++int32_t __cdecl horizon_uwp_server_list_remove(const uint16_t* a, size_t b, const uint8_t* c, size_t d) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.server_list_remove) return -1;
++    return horizon_uwp::bridge::g_api.server_list_remove(a, b, c, d);
++}
++
++ptrdiff_t __cdecl horizon_uwp_server_status(const uint8_t* a, size_t b, uint8_t* c, size_t d) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.server_status) return -1;
++    return horizon_uwp::bridge::g_api.server_status(a, b, c, d);
++}
++
++size_t __cdecl horizon_uwp_upstream_ref(unsigned char* a, size_t b) {
++    if (horizon_uwp::bridge::is_engine_loaded() && horizon_uwp::bridge::g_api.upstream_ref) {
++        return horizon_uwp::bridge::g_api.upstream_ref(a, b);
++    }
++    const auto id = horizon_uwp::bridge::selected_engine_id();
++    return horizon_uwp::bridge::copy_ascii_label(id, a, b);
++}
++
++size_t __cdecl horizon_uwp_upstream_release(unsigned char* a, size_t b) {
++    if (horizon_uwp::bridge::is_engine_loaded() && horizon_uwp::bridge::g_api.upstream_release) {
++        return horizon_uwp::bridge::g_api.upstream_release(a, b);
++    }
++    const auto id = horizon_uwp::bridge::selected_engine_id();
++    return horizon_uwp::bridge::copy_ascii_label(id, a, b);
++}
++
++ptrdiff_t __cdecl horizon_uwp_world_summary(const uint16_t* a, size_t b, uint8_t* c, size_t d) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.world_summary) return -1;
++    return horizon_uwp::bridge::g_api.world_summary(a, b, c, d);
++}
++
++#ifdef HORIZON_UWP_MCP
++void __cdecl horizon_uwp_mcp_connection(void* a, void* b, horizon_mcp_read_fn c, horizon_mcp_write_fn d) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.mcp_connection) return;
++    horizon_uwp::bridge::g_api.mcp_connection(a, b, c, d);
++}
++
++void __cdecl horizon_uwp_mcp_activate() {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.mcp_activate) return;
++    horizon_uwp::bridge::g_api.mcp_activate();
++}
++
++int32_t __cdecl horizon_uwp_mcp_oauth_ready() {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.mcp_oauth_ready) return 0;
++    return horizon_uwp::bridge::g_api.mcp_oauth_ready();
++}
++
++int32_t __cdecl horizon_uwp_mcp_register_ui_thread() {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.mcp_register_ui_thread) return 0;
++    return horizon_uwp::bridge::g_api.mcp_register_ui_thread();
++}
++
++int32_t __cdecl horizon_uwp_mcp_prepare_settings(const uint16_t* a, size_t b) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.mcp_prepare_settings) return 0;
++    return horizon_uwp::bridge::g_api.mcp_prepare_settings(a, b);
++}
++
++void __cdecl horizon_uwp_mcp_revoke() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_revoke) return;
++    horizon_uwp::bridge::g_api.mcp_revoke();
++}
++
++int32_t __cdecl horizon_uwp_mcp_revoke_checked() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_revoke_checked) return 0;
++    return horizon_uwp::bridge::g_api.mcp_revoke_checked();
++}
++
++int32_t __cdecl horizon_uwp_mcp_game_quiescent() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_game_quiescent) return 1;
++    return horizon_uwp::bridge::g_api.mcp_game_quiescent();
++}
++
++void __cdecl horizon_uwp_mcp_close_fast() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_close_fast) return;
++    horizon_uwp::bridge::g_api.mcp_close_fast();
++}
++
++int32_t __cdecl horizon_uwp_mcp_scoped_mode() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_scoped_mode) return 0;
++    return horizon_uwp::bridge::g_api.mcp_scoped_mode();
++}
++
++int32_t __cdecl horizon_uwp_mcp_scoped_active() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_scoped_active) return 0;
++    return horizon_uwp::bridge::g_api.mcp_scoped_active();
++}
++
++int32_t __cdecl horizon_uwp_mcp_prepare_activation(const uint16_t* a, size_t b, void** c) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.mcp_prepare_activation) return 0;
++    return horizon_uwp::bridge::g_api.mcp_prepare_activation(a, b, c);
++}
++
++int32_t __cdecl horizon_uwp_mcp_activate_checked(void* a) {
++    if (!horizon_uwp::bridge::ensure_loaded() || !horizon_uwp::bridge::g_api.mcp_activate_checked) return 0;
++    return horizon_uwp::bridge::g_api.mcp_activate_checked(a);
++}
++
++void __cdecl horizon_uwp_mcp_discard_activation(void* a) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_discard_activation) return;
++    horizon_uwp::bridge::g_api.mcp_discard_activation(a);
++}
++
++const void* __cdecl horizon_uwp_mcp_preparation_acquire() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_preparation_acquire) return nullptr;
++    return horizon_uwp::bridge::g_api.mcp_preparation_acquire();
++}
++
++void __cdecl horizon_uwp_mcp_preparation_release(const void* a) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_preparation_release) return;
++    horizon_uwp::bridge::g_api.mcp_preparation_release(a);
++}
++
++int __cdecl horizon_uwp_mcp_preparation_current(const void* a) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_preparation_current) return 0;
++    return horizon_uwp::bridge::g_api.mcp_preparation_current(a);
++}
++
++int __cdecl horizon_uwp_mcp_preparation_closed() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_preparation_closed) return 0;
++    return horizon_uwp::bridge::g_api.mcp_preparation_closed();
++}
++
++void __cdecl horizon_uwp_mcp_preparation_fail() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_preparation_fail) return;
++    horizon_uwp::bridge::g_api.mcp_preparation_fail();
++}
++
++const void* __cdecl horizon_uwp_mcp_continuation_capture() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_continuation_capture) return nullptr;
++    return horizon_uwp::bridge::g_api.mcp_continuation_capture();
++}
++
++const void* __cdecl horizon_uwp_mcp_continuation_retain(const void* a) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_continuation_retain) return nullptr;
++    return horizon_uwp::bridge::g_api.mcp_continuation_retain(a);
++}
++
++int __cdecl horizon_uwp_mcp_continuation_current(const void* a) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_continuation_current) return 0;
++    return horizon_uwp::bridge::g_api.mcp_continuation_current(a);
++}
++
++int __cdecl horizon_uwp_mcp_continuation_current_on_ui(const void* a) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_continuation_current_on_ui) return 0;
++    return horizon_uwp::bridge::g_api.mcp_continuation_current_on_ui(a);
++}
++
++int __cdecl horizon_uwp_mcp_continuation_preparation_matches(const void* a, const void* b) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_continuation_preparation_matches) return 0;
++    return horizon_uwp::bridge::g_api.mcp_continuation_preparation_matches(a, b);
++}
++
++void __cdecl horizon_uwp_mcp_continuation_release(const void* a) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_continuation_release) return;
++    horizon_uwp::bridge::g_api.mcp_continuation_release(a);
++}
++
++int __cdecl horizon_uwp_mcp_play_handoff_enabled() {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_play_handoff_enabled) return 0;
++    return horizon_uwp::bridge::g_api.mcp_play_handoff_enabled();
++}
++
++int __cdecl horizon_uwp_mcp_prepared_play_owner(const void* a, const void** b) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_prepared_play_owner) return 0;
++    return horizon_uwp::bridge::g_api.mcp_prepared_play_owner(a, b);
++}
++
++int __cdecl horizon_uwp_mcp_prepared_play_current(const void* a, const void* b) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_prepared_play_current) return 0;
++    return horizon_uwp::bridge::g_api.mcp_prepared_play_current(a, b);
++}
++
++int __cdecl horizon_uwp_mcp_prepared_play_discard(const void* a, const void* b) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_prepared_play_discard) return 0;
++    return horizon_uwp::bridge::g_api.mcp_prepared_play_discard(a, b);
++}
++
++int __cdecl horizon_uwp_mcp_destructive_begin(void** a) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_destructive_begin) return 0;
++    return horizon_uwp::bridge::g_api.mcp_destructive_begin(a);
++}
++
++int __cdecl horizon_uwp_mcp_destructive_ready(const void* a) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_destructive_ready) return 0;
++    return horizon_uwp::bridge::g_api.mcp_destructive_ready(a);
++}
++
++void __cdecl horizon_uwp_mcp_destructive_end(void* a, int b) {
++    if (!horizon_uwp::bridge::is_engine_loaded() || !horizon_uwp::bridge::g_api.mcp_destructive_end) return;
++    horizon_uwp::bridge::g_api.mcp_destructive_end(a, b);
++}
++#endif
++
++} // extern "C"
+diff --git a/uwp/host/BridgeLoader.h b/uwp/host/BridgeLoader.h
+new file mode 100644
+index 0000000000..3047bdd242
+--- /dev/null
++++ b/uwp/host/BridgeLoader.h
+@@ -0,0 +1,49 @@
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace horizon_uwp::bridge {
++
++struct EngineVersionInfo {
++    std::wstring id;            // e.g. L"26.3", L"26.4.1", or L"default"
++    std::wstring display_name;  // e.g. L"26.3 (Mod Ecosystem Final)"
++    std::wstring dll_path;      // package-relative path OR full dependency DLL path
++    std::wstring resources_dir; // optional sibling resources directory
++    bool is_packaged_relative = true;
++    bool from_dependency = false;
++};
++
++// Discovers all available Horizon engine bridge DLLs from:
++//   1. Main package: engines\<ver>\horizon_uwp_game_bridge.dll (or horizon_bridge_*.dll)
++//   2. Package::Current->Dependencies (Framework / Optional Packages)
++//   3. Main package root fallback: horizon_uwp_game_bridge.dll
++const std::vector<EngineVersionInfo>& discover_engines();
++
++// Returns the selected engine ID (from LocalState\selected-engine.txt,
++// LocalSettings["selected-engine-version"], or default).
++std::wstring selected_engine_id();
++
++// Persists the selected engine ID to LocalSettings and LocalState\selected-engine.txt.
++// Returns true if the selection takes effect immediately (no conflicting DLL loaded yet),
++// or false if a different engine DLL is already loaded in-process (takes effect on restart).
++bool select_engine_id(const std::wstring& id);
++
++// Returns true if an engine bridge DLL is currently loaded.
++bool is_engine_loaded();
++
++// Returns the ID of the currently loaded engine DLL, or empty string if none is loaded yet.
++std::wstring loaded_engine_id();
++
++// Returns the EngineVersionInfo for the currently selected (or loaded) engine, or nullptr.
++const EngineVersionInfo* active_engine_info();
++
++// Loads the selected engine DLL via LoadPackagedLibrary / LoadLibraryExW and resolves
++// all BridgeApi exports. Thread-safe and idempotent.
++bool ensure_loaded();
++
++// Returns the last load error string, or empty if none.
++std::wstring last_error();
++
++} // namespace horizon_uwp::bridge
 diff --git a/uwp/host/McpResourceCapture.h b/uwp/host/McpResourceCapture.h
 new file mode 100644
 index 0000000000..8610519265
@@ -205945,10 +206968,10 @@ index 0000000000..1d515e5c37
 +atexit=_crt_atexit
 diff --git a/uwp/host/build-game.cmd b/uwp/host/build-game.cmd
 new file mode 100644
-index 0000000000..7ced3451f4
+index 0000000000..653152ec63
 --- /dev/null
 +++ b/uwp/host/build-game.cmd
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,140 @@
 +@echo off
 +setlocal
 +set "ARCH=%~1"
@@ -205977,9 +207000,11 @@ index 0000000000..7ced3451f4
 +    set "SDK=%WindowsSDKVersion:\=%"
 +)
 +
-+if not defined HORIZON_UWP_GAME_LIB (
-+    echo Set HORIZON_UWP_GAME_LIB to the Rust game bridge static library.
-+    exit /b 1
++if not defined HORIZON_UWP_DYNAMIC_BRIDGE (
++    if not defined HORIZON_UWP_GAME_LIB (
++        echo Set HORIZON_UWP_GAME_LIB to the Rust game bridge static library.
++        exit /b 1
++    )
 +)
 +if defined HORIZON_UWP_XAML_SHELL if not defined HORIZON_UWP_ACCOUNT (
 +    echo The XAML shell requires HORIZON_UWP_ACCOUNT.
@@ -205992,7 +207017,9 @@ index 0000000000..7ced3451f4
 +    if not exist "%HORIZON_UWP_BEARSSL_SOURCE%\inc\bearssl.h" (echo BearSSL headers are missing. & exit /b 1)
 +    if not exist "%HORIZON_UWP_BEARSSL_LIB%" (echo BearSSL library is missing. & exit /b 1)
 +)
-+if not exist "%HORIZON_UWP_GAME_LIB%" exit /b 1
++if not defined HORIZON_UWP_DYNAMIC_BRIDGE (
++    if not exist "%HORIZON_UWP_GAME_LIB%" exit /b 1
++)
 +set "VSROOT=C:\Program Files\Microsoft Visual Studio\18\Community"
 +if /i "%ARCH%"=="arm" set "VSROOT=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools"
 +if defined HORIZON_UWP_VSROOT set "VSROOT=%HORIZON_UWP_VSROOT%"
@@ -206021,6 +207048,7 @@ index 0000000000..7ced3451f4
 +if defined HORIZON_UWP_TOUCH_MOD set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_TOUCH_MOD"
 +if defined HORIZON_UWP_DX12 set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DX12"
 +if defined HORIZON_UWP_WGPU_D3D11 set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_WGPU_D3D11"
++if defined HORIZON_UWP_DYNAMIC_BRIDGE set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DYNAMIC_BRIDGE"
 +if /i "%HORIZON_UWP_DEFAULT_RENDERER%"=="angle" set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DEFAULT_RENDERER_ANGLE"
 +if /i "%HORIZON_UWP_DEFAULT_RENDERER%"=="dx12" set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DEFAULT_RENDERER_DX12"
 +if /i "%HORIZON_UWP_DEFAULT_RENDERER%"=="wgpu-dx11" set "FRAME_DEFINE=%FRAME_DEFINE% /DHORIZON_UWP_DEFAULT_RENDERER_WGPU_D3D11"
@@ -206066,11 +207094,17 @@ index 0000000000..7ced3451f4
 +    )
 +    if errorlevel 1 (popd & exit /b 1)
 +)
++if defined HORIZON_UWP_DYNAMIC_BRIDGE (
++    cl /nologo /MP /c /EHsc /ZW /std:c++17 /O2 /MD /DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_WIN32_WINNT=0x0A00 %FRAME_DEFINE% /AI"%WindowsSdkDir%UnionMetadata\%SDK%" /Fo"%OUTDIR%\BridgeLoader.obj" "%~dp0BridgeLoader.cpp"
++    if errorlevel 1 (popd & exit /b 1)
++)
 +if defined HORIZON_UWP_DYNAMIC_HOST (
 +    cl /nologo /c /MD /O2 /Gy /Gw /Fo"%OUTDIR%\dead-import-sentinels.obj" "%~dp0..\rust-std\dead-import-sentinels.c"
 +    if errorlevel 1 (popd & exit /b 1)
 +)
-+if defined HORIZON_UWP_DYNAMIC_HOST (
++if defined HORIZON_UWP_DYNAMIC_BRIDGE (
++    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0strict-prebuilt-host-link.ps1" -Architecture "%ARCH%" -DynamicBridge
++) else if defined HORIZON_UWP_DYNAMIC_HOST (
 +    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0strict-prebuilt-host-link.ps1" -Architecture "%ARCH%" -BridgeImportLibrary "%HORIZON_UWP_GAME_LIB%"
 +) else (
 +    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0strict-game-link.ps1"
@@ -206361,10 +207395,10 @@ index 0000000000..23d391f577
 +horizon_uwp_resolve_srv
 diff --git a/uwp/host/package.ps1 b/uwp/host/package.ps1
 new file mode 100644
-index 0000000000..763e651165
+index 0000000000..7f3adddcd3
 --- /dev/null
 +++ b/uwp/host/package.ps1
-@@ -0,0 +1,287 @@
+@@ -0,0 +1,359 @@
 +param(
 +    [ValidateSet('x86', 'x64', 'arm64', 'arm')][string]$Architecture = 'x64',
 +    [string]$AngleBin,
@@ -206374,6 +207408,10 @@ index 0000000000..763e651165
 +    [switch]$Game,
 +    [string]$Executable,
 +    [string]$GameBridge,
++    [string]$Engines,
++    [string]$EngineResources,
++    [string[]]$ResourceFrameworkNames,
++    [string[]]$EngineFrameworkNames,
 +    [string]$OutputDirectory,
 +    [string]$Resources,
 +    [ValidatePattern('^Horizon\.Asset\.[0-9-]+\.[0-9a-f]{20,30}$')][string]$ResourceFrameworkName,
@@ -206430,7 +207468,7 @@ index 0000000000..763e651165
 +        'x64' { Join-Path $repositoryRoot '.local\vcpkg-x64\installed\x64-uwp-local\bin' }
 +        'arm64' { Join-Path $repositoryRoot '.local\vcpkg\installed\arm64-uwp-local\bin' }
 +    }
-+    if ($candidate -and (Test-Path -LiteralPath $candidate)) { $AngleBin = $candidate }
++    if ($candidate -and (Test-Path -LiteralPath $candidate) -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $candidate) 'share\angle\copyright') -PathType Leaf)) { $AngleBin = $candidate }
 +}
 +$angleFiles = @()
 +if ($AngleBin) {
@@ -206465,6 +207503,47 @@ index 0000000000..763e651165
 +if ($GameBridge) {
 +    Assert-PEArchitecture $GameBridge $Architecture
 +    Copy-Item -LiteralPath $GameBridge -Destination (Join-Path $stage 'horizon_uwp_game_bridge.dll') -Force
++}
++if ($Engines) {
++    $enginesRoot = Join-Path $stage 'engines'
++    New-Item -ItemType Directory -Force -Path $enginesRoot | Out-Null
++    foreach ($entry in ($Engines -split ';')) {
++        $trimmed = $entry.Trim()
++        if (-not $trimmed) { continue }
++        $pair = $trimmed -split '=', 2
++        if ($pair.Count -ne 2 -or -not $pair[0].Trim() -or -not $pair[1].Trim()) {
++            throw "Invalid -Engines entry '$trimmed'. Expected 'version=dllPath'."
++        }
++        $ver = $pair[0].Trim()
++        $dll = [IO.Path]::GetFullPath($pair[1].Trim())
++        if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw "Missing engine bridge DLL for ${ver}: $dll" }
++        Assert-PEArchitecture $dll $Architecture
++        $verDir = Join-Path $enginesRoot $ver
++        New-Item -ItemType Directory -Force -Path $verDir | Out-Null
++        Copy-Item -LiteralPath $dll -Destination (Join-Path $verDir 'horizon_uwp_game_bridge.dll') -Force
++        Write-Host "Staged Horizon engine $ver from $dll"
++    }
++}
++if ($EngineResources) {
++    $enginesRoot = Join-Path $stage 'engines'
++    foreach ($entry in ($EngineResources -split ';')) {
++        $trimmed = $entry.Trim()
++        if (-not $trimmed) { continue }
++        $pair = $trimmed -split '=', 2
++        if ($pair.Count -ne 2 -or -not $pair[0].Trim() -or -not $pair[1].Trim()) {
++            throw "Invalid -EngineResources entry '$trimmed'. Expected 'version=resourcesDir'."
++        }
++        $ver = $pair[0].Trim()
++        $resDir = [IO.Path]::GetFullPath($pair[1].Trim())
++        if (-not (Test-Path -LiteralPath (Join-Path $resDir 'horizon-resources.json') -PathType Leaf)) {
++            throw "Prepared resource manifest not found for engine $ver under $resDir"
++        }
++        $verResStage = Join-Path (Join-Path $enginesRoot $ver) 'resources'
++        if (Test-Path -LiteralPath $verResStage) { throw "Engine resource staging already exists for $ver." }
++        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $verResStage) | Out-Null
++        Copy-Item -LiteralPath $resDir -Destination $verResStage -Recurse
++        Write-Host "Staged resources for Horizon engine $ver from $resDir"
++    }
 +}
 +if ($EmbeddedNativeMods) {
 +    if (-not (Test-Path -LiteralPath (Join-Path $EmbeddedNativeMods 'build-record.json') -PathType Leaf)) {
@@ -206542,10 +207621,11 @@ index 0000000000..763e651165
 +$wasmStage = Join-Path $stage 'horizon-wasm-std.wasm'
 +if (Test-Path -LiteralPath $wasmStage) { throw 'Wasm standard library staging already exists; use a fresh OutputDirectory.' }
 +if ($WasmStandardLibrary) {
-+    $upstream = if ($release) { $release.upstream_commit } else { '0b14f8acfd97fa2c750e42795249dcc981178ca4' }
++    $upstream = if ($release) { $release.upstream_commit } else { 'c666da0ce8ba97d5542e9d321d40f9df10455e29' }
 +    $wasmStdHash = switch ($upstream) {
 +        '0b14f8acfd97fa2c750e42795249dcc981178ca4' { '123d39c44516ea2fed47f9a8099b5a96e35a675cf802a7e9aa4d149cb781296b' }
 +        '0a875da91dbb0fdcb7ba8c42c11341aa229af51a' { 'c1d04e08fb402134fb849ae6cb5d5af518c1e5612d715a75b3757c2a5bd3ec5f' }
++        'c666da0ce8ba97d5542e9d321d40f9df10455e29' { 'c1d04e08fb402134fb849ae6cb5d5af518c1e5612d715a75b3757c2a5bd3ec5f' }
 +        default { throw 'This Horizon build has no pinned shared Wasm standard library.' }
 +    }
 +    if ((Get-FileHash -LiteralPath $WasmStandardLibrary -Algorithm SHA256).Hash.ToLowerInvariant() -ne $wasmStdHash) {
@@ -206610,6 +207690,32 @@ index 0000000000..763e651165
 +    $manifestXml.Package.Dependencies.AppendChild($dependency) | Out-Null
 +    $manifest = $manifestXml.OuterXml
 +}
++if ($ResourceFrameworkNames) {
++    $manifestXml = [xml]$manifest
++    $namespace = $manifestXml.DocumentElement.NamespaceURI
++    foreach ($rfName in $ResourceFrameworkNames) {
++        if (-not $rfName) { continue }
++        $dependency = $manifestXml.CreateElement('PackageDependency', $namespace)
++        $dependency.SetAttribute('Name', $rfName)
++        $dependency.SetAttribute('Publisher', $manifestXml.Package.Identity.Publisher)
++        $dependency.SetAttribute('MinVersion', '1.0.0.0')
++        $manifestXml.Package.Dependencies.AppendChild($dependency) | Out-Null
++    }
++    $manifest = $manifestXml.OuterXml
++}
++if ($EngineFrameworkNames) {
++    $manifestXml = [xml]$manifest
++    $namespace = $manifestXml.DocumentElement.NamespaceURI
++    foreach ($efName in $EngineFrameworkNames) {
++        if (-not $efName) { continue }
++        $dependency = $manifestXml.CreateElement('PackageDependency', $namespace)
++        $dependency.SetAttribute('Name', $efName)
++        $dependency.SetAttribute('Publisher', $manifestXml.Package.Identity.Publisher)
++        $dependency.SetAttribute('MinVersion', '1.0.0.0')
++        $manifestXml.Package.Dependencies.AppendChild($dependency) | Out-Null
++    }
++    $manifest = $manifestXml.OuterXml
++}
 +if ($EmbeddedNativeMods) {
 +    $manifestXml = [xml]$manifest
 +    $manifestXml.Package.Properties.DisplayName = 'MCHorizonUWP Native Test'
@@ -206617,7 +207723,7 @@ index 0000000000..763e651165
 +    $manifest = $manifestXml.OuterXml
 +}
 +if ($McpListener) {
-+    if (-not $Game -or -not $GameBridge) { throw 'MCP listener capability requires a game host and bridge.' }
++    if (-not $Game -or (-not $GameBridge -and -not $Engines -and -not $EngineFrameworkNames)) { throw 'MCP listener capability requires a game host and bridge.' }
 +    $manifestXml = [xml]$manifest
 +    $namespace = $manifestXml.DocumentElement.NamespaceURI
 +    $capabilities = $manifestXml.Package.Capabilities
@@ -206925,13 +208031,14 @@ index 0000000000..74b17c8ef5
 +} finally { $reader.Dispose() }
 diff --git a/uwp/host/strict-prebuilt-host-link.ps1 b/uwp/host/strict-prebuilt-host-link.ps1
 new file mode 100644
-index 0000000000..9d8f4863cb
+index 0000000000..d492df4f6e
 --- /dev/null
 +++ b/uwp/host/strict-prebuilt-host-link.ps1
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,84 @@
 +param(
 +    [ValidateSet('x86', 'x64', 'arm64', 'arm')][string]$Architecture = 'x64',
-+    [Parameter(Mandatory)][string]$BridgeImportLibrary
++    [string]$BridgeImportLibrary,
++    [switch]$DynamicBridge
 +)
 +
 +$ErrorActionPreference = 'Stop'
@@ -206952,12 +208059,17 @@ index 0000000000..9d8f4863cb
 +}
 +if ($env:HORIZON_UWP_TOUCH_MOD) { $objects += 'Gyrometer.obj' }
 +if ($env:HORIZON_UWP_DEVICE_VIBRATION) { $objects += 'DeviceVibration.obj' }
++if ($DynamicBridge) { $objects += 'BridgeLoader.obj' }
 +$objects += 'dead-import-sentinels.obj'
 +foreach ($object in $objects) {
 +    if (-not (Test-Path -LiteralPath $object -PathType Leaf)) { throw "Prebuilt host object is missing: $object" }
 +}
-+$bridge = [IO.Path]::GetFullPath($BridgeImportLibrary)
-+if (-not (Test-Path -LiteralPath $bridge -PathType Leaf)) { throw 'The Rust bridge import library is missing.' }
++$bridge = $null
++if (-not $DynamicBridge) {
++    if (-not $BridgeImportLibrary) { throw 'Pass -BridgeImportLibrary or -DynamicBridge.' }
++    $bridge = [IO.Path]::GetFullPath($BridgeImportLibrary)
++    if (-not (Test-Path -LiteralPath $bridge -PathType Leaf)) { throw 'The Rust bridge import library is missing.' }
++}
 +$hostDefinition = Join-Path $PSScriptRoot 'host-exports.def'
 +if ($env:HORIZON_UWP_MCP) {
 +    # The normal host does not compile the MCP-only entry points. Generate a
@@ -206977,7 +208089,8 @@ index 0000000000..9d8f4863cb
 +$importLibrary = Join-Path (Get-Location).Path 'HorizonUWPHost.lib'
 +$arguments = @('/NOLOGO', '/APPCONTAINER', '/SUBSYSTEM:WINDOWS', "/MACHINE:$machine", '/OPT:REF',
 +    '/NODEFAULTLIB:kernel32.lib', '/STACK:8388608', "/MAP:$map", "/OUT:$output",
-+    "/WINMD", '/WINMDFILE:HorizonUWP.winmd', "/DEF:$hostDefinition", "/IMPLIB:$importLibrary") + $objects + @('WindowsApp.lib', 'ntdll.lib') + $libraries + @($bridge)
++    "/WINMD", '/WINMDFILE:HorizonUWP.winmd', "/DEF:$hostDefinition", "/IMPLIB:$importLibrary") + $objects + @('WindowsApp.lib', 'ntdll.lib') + $libraries
++if ($bridge) { $arguments += @($bridge) }
 +if ($machine -eq 'X86') { $arguments += '/LARGEADDRESSAWARE' }
 +& link.exe @arguments
 +if ($LASTEXITCODE -ne 0) { throw "Prebuilt UWP host link failed (exit code $LASTEXITCODE)." }
@@ -206990,9 +208103,20 @@ index 0000000000..9d8f4863cb
 +    throw 'The prebuilt UWP host uses a forbidden desktop API sentinel.'
 +}
 +$imports = (& dumpbin.exe /nologo /dependents $output) -join "`n"
-+if ($LASTEXITCODE -ne 0 -or $imports -notmatch '(?i)horizon_uwp_game_bridge\.dll') {
++if ($LASTEXITCODE -ne 0) {
 +    Remove-Item -LiteralPath $output -Force
-+    throw 'The prebuilt host does not import the versioned Rust game bridge.'
++    throw 'Failed to inspect prebuilt host DLL imports.'
++}
++if ($DynamicBridge) {
++    if ($imports -match '(?i)horizon_uwp_game_bridge\.dll') {
++        Remove-Item -LiteralPath $output -Force
++        throw 'Dynamic-bridge host must not statically import horizon_uwp_game_bridge.dll.'
++    }
++} else {
++    if ($imports -notmatch '(?i)horizon_uwp_game_bridge\.dll') {
++        Remove-Item -LiteralPath $output -Force
++        throw 'The prebuilt host does not import the versioned Rust game bridge.'
++    }
 +}
 +Write-Host "Strict prebuilt UWP host link succeeded for $Architecture."
 diff --git a/uwp/host/tests/check-bridge-imports.tests.ps1 b/uwp/host/tests/check-bridge-imports.tests.ps1
@@ -236393,10 +237517,10 @@ index 0000000000..8060ded051
 +}
 diff --git a/uwp/pregame/host/XamlShell.cpp b/uwp/pregame/host/XamlShell.cpp
 new file mode 100644
-index 0000000000..2cb505bb56
+index 0000000000..89b9242425
 --- /dev/null
 +++ b/uwp/pregame/host/XamlShell.cpp
-@@ -0,0 +1,5112 @@
+@@ -0,0 +1,5154 @@
 +// Native UWP XAML shell. Windows Mobile reuses the primary CoreWindow for the game.
 +#using <Microsoft.UI.Xaml.winmd>
 +#include <windows.h>
@@ -236466,6 +237590,9 @@ index 0000000000..2cb505bb56
 +#include <utility>
 +#include <vector>
 +#include "../../host/Narrator.h"
++#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
++#include "../../host/BridgeLoader.h"
++#endif
 +
 +using namespace Windows::ApplicationModel::Activation;
 +using namespace Windows::ApplicationModel::Core;
@@ -239557,6 +240684,45 @@ index 0000000000..2cb505bb56
 +        panel->Children->Append(card(appearance_card));
 +        auto launch_card = ref new StackPanel();
 +        launch_card->Children->Append(text(L"Launch settings", 18));
++#ifdef HORIZON_UWP_DYNAMIC_BRIDGE
++        {
++            const auto& engines = horizon_uwp::bridge::discover_engines();
++            if (!engines.empty()) {
++                auto versions = ref new ComboBox();
++                versions->Header = L"Minecraft Version";
++                const std::wstring current_ver = horizon_uwp::bridge::selected_engine_id();
++                int ver_selected_index = 0;
++                for (size_t i = 0; i < engines.size(); ++i) {
++                    auto item = ref new ComboBoxItem();
++                    item->Content = ref new Platform::String(engines[i].display_name.c_str());
++                    item->Tag = ref new Platform::String(engines[i].id.c_str());
++                    if (engines[i].id == current_ver) ver_selected_index = static_cast<int>(i);
++                    versions->Items->Append(item);
++                }
++                versions->SelectedIndex = ver_selected_index;
++                auto version_status = text(
++                    Platform::String::Concat(L"Active Horizon engine: ", ref new Platform::String(current_ver.c_str())),
++                    14);
++                versions->SelectionChanged += ref new SelectionChangedEventHandler(
++                    [versions, version_status](Platform::Object^, SelectionChangedEventArgs^) {
++                        auto item = dynamic_cast<ComboBoxItem^>(versions->SelectedItem);
++                        auto tag = item ? dynamic_cast<Platform::String^>(item->Tag) : nullptr;
++                        if (!tag) return;
++                        const std::wstring chosen = tag->Data();
++                        const bool immediate = horizon_uwp::bridge::select_engine_id(chosen);
++                        if (immediate) {
++                            version_status->Text = Platform::String::Concat(L"Selected Minecraft ", tag);
++                        } else {
++                            version_status->Text = Platform::String::Concat(
++                                L"Selected Minecraft ",
++                                Platform::String::Concat(tag, L". Restart Horizon to launch this version."));
++                        }
++                    });
++                launch_card->Children->Append(versions);
++                launch_card->Children->Append(version_status);
++            }
++        }
++#endif
 +        auto renderers = ref new ComboBox(); renderers->Header = L"Renderer";
 +        int selected_index = -1;
 +        for (unsigned id = 0; id != kRendererCount; ++id) {
@@ -241511,10 +242677,10 @@ index 0000000000..2cb505bb56
 +}
 diff --git a/uwp/pregame/host/build-shell.cmd b/uwp/pregame/host/build-shell.cmd
 new file mode 100644
-index 0000000000..9f64a1ffe5
+index 0000000000..65437de032
 --- /dev/null
 +++ b/uwp/pregame/host/build-shell.cmd
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,71 @@
 +@echo off
 +setlocal
 +set "CL=%CL% /utf-8"
@@ -241564,6 +242730,7 @@ index 0000000000..9f64a1ffe5
 +if /i "%HORIZON_UWP_DEFAULT_RENDERER%"=="dx11" set "PROBE_DEFINE=%PROBE_DEFINE% /DHORIZON_UWP_DEFAULT_RENDERER_WGPU_D3D11"
 +if defined HORIZON_UWP_TOUCH_MOD set "PROBE_DEFINE=%PROBE_DEFINE% /DHORIZON_UWP_TOUCH_MOD"
 +if defined HORIZON_UWP_MCP set "PROBE_DEFINE=%PROBE_DEFINE% /DHORIZON_UWP_MCP"
++if defined HORIZON_UWP_DYNAMIC_BRIDGE set "PROBE_DEFINE=%PROBE_DEFINE% /DHORIZON_UWP_DYNAMIC_BRIDGE"
 +rem The caller may already be in a different Visual Studio environment. Reset
 +rem only this child process so the ARM32 compiler and 17763 SDK can be selected.
 +if not defined HORIZON_UWP_PREPARED_ENV (

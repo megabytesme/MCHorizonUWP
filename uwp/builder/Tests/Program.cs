@@ -1787,7 +1787,114 @@ catch (InvalidOperationException error)
 {
     Require(error.Message.Contains("package-diagnostic-proof", StringComparison.Ordinal), "failed packaging tools include their useful diagnostic output");
 }
+TestModernHorizonModRegistryAndUnifiedPackaging();
 Console.WriteLine("Setup checker tests passed.");
+
+static void TestModernHorizonModRegistryAndUnifiedPackaging()
+{
+    var revoked = HorizonModRegistry.ParseRevokedToml("""
+        [[revoked]]
+        id = "bad_mod"
+        reason = "Removed by author."
+        date = "2026-12-10"
+
+        [[revoked]]
+        id = "framedblocks"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        reason = "Bad release only."
+        date = "2026-12-13"
+        """);
+    Require(revoked.Count == 2, "parsed both whole-project and per-hash revocations");
+    Require(revoked[0].Sha256 is null && revoked[1].Sha256 == new string('a', 64), "revocation sha256 fields preserved");
+
+    var modToml = """
+        id = "framedblocks"
+        kind = "native-mod"
+        name = "FramedBlocks"
+        summary = "Framed blocks for Horizon."
+        authors = ["XFactHD", "AdLf0208"]
+        license = "LGPL-3.0-only"
+
+        [[versions]]
+        version = "0.2.43"
+        published = "2026-12-23"
+        game = "26.3"
+        file = "framedblocks.hmod"
+        sha256 = "9792baa0771805bfb2b441675076c0b89e7b86c303fa4d0a332dda7ee30d811c"
+        changelog = "Rebuilt against c666da0."
+
+        [[versions]]
+        version = "0.2.2"
+        published = "2026-12-13"
+        game = "26.3"
+        file = "framedblocks.hmod"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        changelog = "Revoked version."
+        """;
+    var parsed = HorizonModRegistry.ParseModToml(modToml, revoked, "26.3");
+    Require(parsed is not null && parsed.Id == "framedblocks" && parsed.Kind == "native-mod", "parsed modern native-mod TOML");
+    Require(parsed!.Versions.Count == 1 && parsed.Versions[0].Version == "0.2.43", "filtered revoked version hash while keeping valid release");
+    Require(HorizonModRegistry.ParseModToml(modToml.Replace("framedblocks", "bad_mod"), revoked, "26.3") is null, "filtered whole-project revoked mod");
+
+    var match263 = HorizonModRegistry.MatchHorizonRevision(parsed.Versions[0], NightlyUwp.December20Commit, "26.3");
+    Require(match263.IsCompatible, "c666da0 / 26.3 Dec 23 native-mod matches December20Commit");
+    var mismatch264 = HorizonModRegistry.MatchHorizonRevision(parsed.Versions[0], NightlyUwp.December23Commit, "26.4.1");
+    Require(!mismatch264.IsCompatible, "26.3 native-mod is rejected for 26.4.1 target");
+
+    var root = Path.Combine(Path.GetTempPath(), "HorizonModernModTest-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(root);
+    try
+    {
+        var fakeSource = Path.Combine(root, "src");
+        Directory.CreateDirectory(Path.Combine(fakeSource, "crates", "horizon-mod-api"));
+        Directory.CreateDirectory(Path.Combine(fakeSource, "crates", "horizon-client", "src"));
+        File.WriteAllText(Path.Combine(fakeSource, "crates", "horizon-mod-api", "Cargo.toml"), "[package]\nname = \"horizon-mod-api\"\n");
+        File.WriteAllText(Path.Combine(fakeSource, "crates", "horizon-client", "src", "native_mod_entry.rs.template"), "// template\n");
+        Require(HorizonModRegistry.SupportsModernModApi(fakeSource), "detects modern horizon-mod-api source layout");
+
+        var hmodPath = Path.Combine(root, "dynamic_crosshair-0.1.1.hmod");
+        using (var zip = System.IO.Compression.ZipFile.Open(hmodPath, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            using (var w = new StreamWriter(zip.CreateEntry("horizon-mod.toml").Open()))
+                w.Write("id = \"dynamic_crosshair\"\nversion = \"0.1.1\"\n[native]\ngame = \"26.3\"\n");
+            using (var w = new StreamWriter(zip.CreateEntry("Cargo.toml").Open()))
+                w.Write("[package]\nname = \"mod-dynamic_crosshair\"\nversion = \"0.1.1\"\n[dependencies]\nhorizon-mod-api = { path = \".horizon/sdk/api/crates/horizon-mod-api\" }\n");
+            using (var w = new StreamWriter(zip.CreateEntry("src/lib.rs").Open()))
+                w.Write("pub fn horizon_hooks() {}\n");
+        }
+        var hmodSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(hmodPath)));
+        var staged = HorizonModRegistry.StageNativeHmodCrates(fakeSource, Path.Combine(root, "ws"),
+            [("dynamic_crosshair", "0.1.1", hmodPath, hmodSha)]);
+        Require(staged.Count == 1 && staged[0].CrateName == "mod-dynamic_crosshair", "staged native .hmod crate");
+        var rewrittenCargo = File.ReadAllText(Path.Combine(staged[0].CrateDir, "Cargo.toml"));
+        Require(rewrittenCargo.Contains("crates/horizon-mod-api", StringComparison.Ordinal) && !rewrittenCargo.Contains(".horizon/sdk", StringComparison.Ordinal),
+            "rewrote horizon-mod-api path dependency to local target Horizon source");
+        var generatedRs = HorizonModRegistry.GenerateEmbeddedNativeModsRust(staged);
+        Require(generatedRs.Contains("BUILT_NATIVE_MODS", StringComparison.Ordinal) && generatedRs.Contains("mod_dynamic_crosshair::hooks", StringComparison.Ordinal),
+            "generated static native registration Rust module");
+    }
+    finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+
+    var dualPlan = new UnifiedPackagePlan(
+        EnginePackagingMode.UnifiedDualVersion,
+        "x64",
+        "MCHorizonUWP",
+        "CN=MegaBytesMe",
+        [
+            new EngineArtifact("26.3", NightlyUwp.December20Commit, @"C:\out\horizon_bridge_26_3.dll"),
+            new EngineArtifact("26.4.1", NightlyUwp.December23Commit, @"C:\out\horizon_bridge_26_4_1.dll"),
+        ],
+        ["Horizon.Asset.26-3.98ccbead789d397639d5badd0bb805", "Horizon.Asset.26-4-1.3ce71c477d57b6e472362f41390e"],
+        []);
+    var pkgArgs = MultiVersionEnginePackage.BuildPackageScriptArguments(dualPlan, @"C:\host\HorizonUWP.exe", @"C:\out\pkg");
+    Require(pkgArgs.Contains("-Engines") && pkgArgs.Any(a => a.Contains("26.3=") && a.Contains("26.4.1=")),
+        "UnifiedDualVersion emits -Engines for both 26.3 and 26.4.1");
+    Require(pkgArgs.Contains("-ResourceFrameworkNames"), "UnifiedDualVersion emits multiple -ResourceFrameworkNames");
+    var fwManifest = MultiVersionEnginePackage.BuildEngineFrameworkManifest("26.3", "arm", "CN=MegaBytesMe");
+    Require(fwManifest.Contains("<Framework>true</Framework>", StringComparison.Ordinal) && fwManifest.Contains("Horizon.Engine.26-3", StringComparison.Ordinal),
+        "modular engine framework manifest declares Framework=true for Windows 10 Mobile sideload cap bypass");
+    Console.WriteLine("Modern horizon-mod-api & unified multi-version packaging tests passed.");
+}
 
 static void Require(bool condition, string message) { if (!condition) throw new Exception(message); }
 static void TestNativeModTargetResolver()

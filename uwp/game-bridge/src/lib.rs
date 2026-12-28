@@ -1353,7 +1353,7 @@ fn run_upstream(
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .name("Horizon game".into())
-                .stack_size(horizon_mod_host::UWP_WASM_HOST_STACK)
+                .stack_size(140 * 1024 * 1024)
                 .spawn_scoped(scope, move || {
                     #[cfg(feature = "mcp")]
                     let _preparation = mcp::preparation::Scope::enter_captured(preparation)
