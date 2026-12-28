@@ -482,11 +482,13 @@ inline void show_xbox_supporting_package_dialog(
 inline void download_and_install_engine_async(
     const CatalogEngineEntry& entry,
     std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress,
-    std::function<void()> on_need_device_portal = nullptr) {
+    std::function<void()> on_need_device_portal = nullptr,
+    std::function<void()> on_installed = nullptr) {
     if (entry.download_url.empty()) {
         on_progress(L"No download URL configured for Minecraft " + entry.id + L".", 0, 0, false);
         return;
     }
+    const std::wstring entry_id = entry.id;
     std::wstring clean_id = entry.id;
     for (wchar_t& ch : clean_id) { if (ch == L'.') ch = L'-'; }
     const std::wstring filename = L"MCHorizonUWP.Engine." + clean_id + L"_" + horizon_uwp::bridge::current_architecture() + L".appx";
@@ -501,7 +503,7 @@ inline void download_and_install_engine_async(
     auto check_uri = ref new Windows::Foundation::Uri(L"ms-appinstaller:?source=https://github.com/megabytesme/MCHorizonUWP");
     Concurrency::create_task(Windows::System::Launcher::QueryUriSupportAsync(
         check_uri, Windows::System::LaunchQuerySupportType::Uri))
-        .then([filename, expected_sha, display_name, download_url, known_size, on_progress, on_need_device_portal](Concurrency::task<Windows::System::LaunchQuerySupportStatus> qt) {
+        .then([entry_id, filename, expected_sha, display_name, download_url, known_size, on_progress, on_need_device_portal, on_installed](Concurrency::task<Windows::System::LaunchQuerySupportStatus> qt) {
             bool has_installer = false;
             try { has_installer = (qt.get() == Windows::System::LaunchQuerySupportStatus::Available); } catch (...) { has_installer = false; }
             if (!has_installer) {
@@ -514,7 +516,7 @@ inline void download_and_install_engine_async(
             auto url = ref new Windows::Foundation::Uri(ref new Platform::String(download_url.c_str()));
             auto http = ref new Windows::Web::Http::HttpClient();
             Concurrency::create_task(http->GetAsync(url, Windows::Web::Http::HttpCompletionOption::ResponseHeadersRead)).then(
-                [http, filename, expected_sha, display_name, known_size, on_progress, on_need_device_portal](Concurrency::task<Windows::Web::Http::HttpResponseMessage^> rt) {
+                [http, entry_id, filename, expected_sha, display_name, known_size, on_progress, on_need_device_portal, on_installed](Concurrency::task<Windows::Web::Http::HttpResponseMessage^> rt) {
                     try {
                         auto resp = rt.get();
                         resp->EnsureSuccessStatusCode();
@@ -577,14 +579,31 @@ inline void download_and_install_engine_async(
                         // UWP Launcher::LaunchFileAsync MUST be invoked on the UI CoreDispatcher thread!
                         auto dispatcher = Windows::ApplicationModel::Core::CoreApplication::MainView->CoreWindow->Dispatcher;
                         dispatcher->RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,
-                            ref new Windows::UI::Core::DispatchedHandler([file, filename, on_progress, on_need_device_portal]() {
+                            ref new Windows::UI::Core::DispatchedHandler([entry_id, file, filename, on_progress, on_need_device_portal, on_installed]() {
                                 Concurrency::create_task(Windows::System::Launcher::LaunchFileAsync(file)).then(
-                                    [filename, on_progress, on_need_device_portal](Concurrency::task<bool> lt) {
+                                    [entry_id, filename, on_progress, on_need_device_portal, on_installed](Concurrency::task<bool> lt) {
                                         bool launched = false;
                                         try { launched = lt.get(); } catch (...) { launched = false; }
                                         if (!launched) {
                                             on_progress(L"App Installer unavailable. Install " + filename + L" via Device Portal.", 0, 0, false);
                                             if (on_need_device_portal) on_need_device_portal();
+                                            return;
+                                        }
+                                        // Hot-detect newly installed engine protocol handler without requiring a manual refresh!
+                                        if (on_installed) {
+                                            const std::wstring uri_str = horizon_uwp::bridge::protocol_uri_for_engine(entry_id, L"play");
+                                            for (int attempt = 0; attempt < 90; ++attempt) {
+                                                Sleep(2000);
+                                                try {
+                                                    auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(uri_str.c_str()));
+                                                    auto st = Concurrency::create_task(Windows::System::Launcher::QueryUriSupportAsync(
+                                                        uri, Windows::System::LaunchQuerySupportType::Uri)).get();
+                                                    if (st == Windows::System::LaunchQuerySupportStatus::Available) {
+                                                        on_installed();
+                                                        return;
+                                                    }
+                                                } catch (...) {}
+                                            }
                                         }
                                     }, Concurrency::task_continuation_context::use_arbitrary());
                             }));

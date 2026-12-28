@@ -4404,6 +4404,16 @@ void refresh() {
                                         dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
                                     });
                                 }));
+                            },
+                            [active_id]() {
+                                horizon_uwp::bridge::refresh_engines();
+                                horizon_uwp::hub::probe_installed_protocol_engines_async(hub_catalog, [active_id]() {
+                                    if (!dispatcher) return;
+                                    dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([active_id]() {
+                                        hub_status_banner = L"Minecraft " + active_id + L" engine installed!";
+                                        refresh();
+                                    }));
+                                });
                             });
                     }
                 });
@@ -4572,6 +4582,16 @@ void refresh() {
                                         dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([]() { refresh(); }));
                                     });
                                 }));
+                            },
+                            [active_id]() {
+                                horizon_uwp::bridge::refresh_engines();
+                                horizon_uwp::hub::probe_installed_protocol_engines_async(hub_catalog, [active_id]() {
+                                    if (!dispatcher) return;
+                                    dispatcher->RunAsync(CoreDispatcherPriority::Normal, ref new DispatchedHandler([active_id]() {
+                                        hub_status_banner = L"Minecraft " + active_id + L" engine installed!";
+                                        refresh();
+                                    }));
+                                });
                             });
                     }
                 });

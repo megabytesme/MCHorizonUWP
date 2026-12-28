@@ -9,8 +9,8 @@
                      "packages":  {
                                       "x64":  {
                                                   "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP_1.0.0.0_x64.appx",
-                                                  "sha256":  "5d3fe02287809481c1d811298f8027525a7c272350e06dd439447d8b01e879d0",
-                                                  "size_bytes":  866930
+                                                  "sha256":  "d77255d249d3529ab171bce1791819af7668246453d5ee217db5d013872ce045",
+                                                  "size_bytes":  870700
                                               },
                                       "arm64":  {
                                                     "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP_1.0.0.0_arm64.appx",
@@ -19,8 +19,8 @@
                                                 },
                                       "arm":  {
                                                   "download_url":  "https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP_1.0.0.0_arm.appx",
-                                                  "sha256":  "2d8d1920eec59e0fcb9a898b88e272fb8fd3cb4d26a5bc09d1904f7b8664c6f6",
-                                                  "size_bytes":  864332
+                                                  "sha256":  "64fabf36481b91ab0776ae41ea7efb792391411acd10b2c35ecd0e7751f447e2",
+                                                  "size_bytes":  867507
                                               }
                                   }
                  },
