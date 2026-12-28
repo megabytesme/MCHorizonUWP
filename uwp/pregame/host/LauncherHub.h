@@ -33,10 +33,8 @@ constexpr const wchar_t* kReleasesUrl =
 constexpr const wchar_t* kLauncherVersion = L"1.0.0";
 constexpr const wchar_t* kMojangManifestUrl =
     L"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-constexpr const wchar_t* kHorizonModsApiUrl =
-    L"https://api.github.com/repos/horizon-rust/horizon-mods/contents/mods";
-constexpr const wchar_t* kHorizonModsRawBase =
-    L"https://raw.githubusercontent.com/horizon-rust/horizon-mods/main/mods/";
+constexpr const wchar_t* kHorizonModsIndexUrl =
+    L"https://horizon-rust.github.io/horizon-mods/index.json";
 
 struct CatalogEngineEntry {
     std::wstring id;
@@ -649,60 +647,61 @@ inline std::wstring parse_toml_field_w(const std::wstring& text, const std::wstr
 
 inline void fetch_compatible_mods_async(
     const std::wstring& engine_id,
-    const std::wstring& horizon_commit,
+    const std::wstring& /*horizon_commit*/,
     const horizon_uwp::bridge::EngineCapabilities& caps,
     std::function<void(std::vector<CatalogModEntry>)> on_done) {
     auto http = ref new Windows::Web::Http::HttpClient();
     http->DefaultRequestHeaders->UserAgent->TryParseAdd(L"MCHorizonUWP/1.0.0");
-    auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(kHorizonModsApiUrl));
+    auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(kHorizonModsIndexUrl));
     Concurrency::create_task(http->GetStringAsync(uri)).then(
-        [http, engine_id, horizon_commit, caps, on_done](Concurrency::task<Platform::String^> t) {
+        [engine_id, caps, on_done](Concurrency::task<Platform::String^> t) {
             std::vector<CatalogModEntry> mods;
             try {
                 auto body = t.get();
-                Windows::Data::Json::JsonArray^ arr = nullptr;
-                if (Windows::Data::Json::JsonArray::TryParse(body, &arr) && arr) {
+                Windows::Data::Json::JsonObject^ root = nullptr;
+                if (Windows::Data::Json::JsonObject::TryParse(body, &root) && root && root->HasKey(L"projects")) {
+                    auto projects = root->GetNamedArray(L"projects");
                     const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
                     const std::wstring mods_dir = local + L"\\mods\\" + engine_id;
                     const std::wstring shaders_dir = local + L"\\shaderpacks";
-                    const std::wstring commit_prefix = horizon_commit.size() >= 7 ? horizon_commit.substr(0, 7) : horizon_commit;
-                    unsigned limit = (std::min)(arr->Size, 24u);
-                    for (unsigned i = 0; i < limit; ++i) {
-                        auto item = arr->GetObjectAt(i);
-                        std::wstring fname = json_str(item, L"name");
-                        if (fname.size() < 6 || fname.compare(fname.size() - 5, 5, L".toml") != 0 || fname == L"revoked.toml") {
-                            continue;
-                        }
-                        try {
-                            auto raw_uri = ref new Windows::Foundation::Uri(
-                                ref new Platform::String((std::wstring(kHorizonModsRawBase) + fname).c_str()));
-                            auto toml = std::wstring(Concurrency::create_task(http->GetStringAsync(raw_uri)).get()->Data());
-                            if (!commit_prefix.empty() && toml.find(commit_prefix) == std::wstring::npos) continue;
-                            std::wstring kind = parse_toml_field_w(toml, L"kind");
-                            if (kind.empty()) kind = L"content-mod";
-                            bool allowed = false;
-                            if (kind == L"wasm-mod" || kind == L"wasm") allowed = caps.wasm_mods;
-                            else if (kind == L"shader-pack" || kind == L"shaderpack") allowed = caps.shader_packs;
-                            else if (kind == L"content-mod" || kind == L"content" || kind == L"datapack" || kind == L"resourcepack") allowed = caps.content_mods;
-                            if (!allowed) continue;
+                    for (unsigned i = 0; i < projects->Size && mods.size() < 60; ++i) {
+                        auto proj = projects->GetObjectAt(i);
+                        std::wstring id = json_str(proj, L"id");
+                        if (id.empty()) continue;
+                        std::wstring kind = json_str(proj, L"kind");
+                        bool allowed = false;
+                        if (kind == L"mod") allowed = caps.content_mods || caps.wasm_mods;
+                        else if (kind == L"resourcepack" || kind == L"datapack") allowed = caps.content_mods;
+                        else if (kind == L"shader" || kind == L"shaderpack") allowed = caps.shader_packs;
+                        if (!allowed) continue;
 
-                            CatalogModEntry m{};
-                            m.id = fname.substr(0, fname.size() - 5);
-                            m.name = parse_toml_field_w(toml, L"name");
-                            if (m.name.empty()) m.name = m.id;
-                            m.version = parse_toml_field_w(toml, L"version");
-                            if (m.version.empty()) m.version = L"latest";
-                            m.kind = kind;
-                            m.download_url = parse_toml_field_w(toml, L"url");
-                            if (m.download_url.empty()) m.download_url = parse_toml_field_w(toml, L"download_url");
-                            if (m.download_url.empty()) continue;
-                            m.sha256 = parse_toml_field_w(toml, L"sha256");
-                            const bool is_shader = (kind == L"shader-pack" || kind == L"shaderpack");
-                            m.installed = file_exists_w(is_shader
-                                ? (shaders_dir + L"\\" + m.id + L".hshader")
-                                : (mods_dir + L"\\" + m.id + L".hmod"));
-                            mods.push_back(std::move(m));
-                        } catch (...) {}
+                        if (!proj->HasKey(L"versions")) continue;
+                        auto versions = proj->GetNamedArray(L"versions");
+                        Windows::Data::Json::JsonObject^ matched_ver = nullptr;
+                        for (unsigned vi = 0; vi < versions->Size; ++vi) {
+                            auto v = versions->GetObjectAt(vi);
+                            if (json_str(v, L"game") == engine_id) {
+                                matched_ver = v;
+                                break;
+                            }
+                        }
+                        if (!matched_ver || !matched_ver->HasKey(L"file")) continue;
+                        auto fobj = matched_ver->GetNamedObject(L"file");
+                        std::wstring url = json_str(fobj, L"url");
+                        if (url.empty()) continue;
+
+                        CatalogModEntry m{};
+                        m.id = id;
+                        m.name = json_str(proj, L"name", id);
+                        m.version = json_str(matched_ver, L"version", L"latest");
+                        m.kind = kind;
+                        m.download_url = url;
+                        m.sha256 = json_str(fobj, L"sha256");
+                        const bool is_shader = (kind == L"shader" || kind == L"shaderpack");
+                        m.installed = file_exists_w(is_shader
+                            ? (shaders_dir + L"\\" + m.id + L".hshader")
+                            : (mods_dir + L"\\" + m.id + L".hmod"));
+                        mods.push_back(std::move(m));
                     }
                 }
             } catch (...) {}
@@ -729,7 +728,7 @@ inline void install_mod_async(
                     return;
                 }
                 const std::wstring local = Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
-                const bool is_shader = (mod.kind == L"shader-pack" || mod.kind == L"shaderpack");
+                const bool is_shader = (mod.kind == L"shader" || mod.kind == L"shader-pack" || mod.kind == L"shaderpack");
                 std::wstring dest_dir = is_shader ? (local + L"\\shaderpacks") : (local + L"\\mods");
                 CreateDirectoryW(dest_dir.c_str(), nullptr);
                 if (!is_shader) {
