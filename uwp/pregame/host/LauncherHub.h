@@ -6,6 +6,7 @@
 // - In-launcher horizon-mods catalog browser filtered by horizon_commit & capabilities
 
 #include "../../host/BridgeLoader.h"
+#include "MiniZip.h"
 #include <windows.h>
 #include <ppltasks.h>
 #include <robuffer.h>
@@ -690,6 +691,232 @@ inline void show_prepare_assets_dialog(
                     }, Concurrency::task_continuation_context::use_arbitrary());
             } catch (...) {}
         });
+}
+
+inline std::wstring oracle_zip_sha256_for(const std::wstring& mc_ver) {
+    if (mc_ver == L"26.4.1") return L"59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc";
+    if (mc_ver == L"26.3")   return L"7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b";
+    return {};
+}
+
+inline void prepare_assets_one_click_async(
+    const std::wstring& minecraft_version,
+    std::function<void(std::wstring, uint64_t, uint64_t, bool)> on_progress,
+    std::function<void(bool)> on_done) {
+    on_progress(L"[1/3] Downloading Minecraft " + minecraft_version + L" parity data...", 0, 0, true);
+    auto http = ref new Windows::Web::Http::HttpClient();
+    http->DefaultRequestHeaders->UserAgent->TryParseAdd(L"MCHorizonUWP/1.0.0");
+
+    const std::wstring oracle_url =
+        L"https://github.com/megabytesme/MCHorizonUWP/releases/download/v1.0.0/horizon-oracles-" + minecraft_version + L".zip";
+    const std::wstring expected_oracle_sha = oracle_zip_sha256_for(minecraft_version);
+    auto uri = ref new Windows::Foundation::Uri(ref new Platform::String(oracle_url.c_str()));
+
+    Concurrency::create_task(http->GetAsync(uri, Windows::Web::Http::HttpCompletionOption::ResponseHeadersRead)).then(
+        [http, minecraft_version, expected_oracle_sha, on_progress, on_done](Concurrency::task<Windows::Web::Http::HttpResponseMessage^> rt) {
+            try {
+                auto resp = rt.get();
+                resp->EnsureSuccessStatusCode();
+                uint64_t oracle_total = 0;
+                if (resp->Content && resp->Content->Headers && resp->Content->Headers->ContentLength) {
+                    oracle_total = resp->Content->Headers->ContentLength->Value;
+                }
+                auto stream = Concurrency::create_task(resp->Content->ReadAsInputStreamAsync()).get();
+                const std::wstring temp_dir = Windows::Storage::ApplicationData::Current->TemporaryFolder->Path->Data();
+                const std::wstring oracle_zip = temp_dir + L"\\horizon-oracles-" + minecraft_version + L".zip";
+                HANDLE h_oz = CreateFile2(oracle_zip.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+                if (h_oz == INVALID_HANDLE_VALUE) {
+                    on_progress(L"Could not create temporary file for parity data.", 0, 0, false);
+                    on_done(false);
+                    return;
+                }
+                auto hasher = Windows::Security::Cryptography::Core::HashAlgorithmProvider::OpenAlgorithm(
+                    Windows::Security::Cryptography::Core::HashAlgorithmNames::Sha256)->CreateHash();
+                auto buf = ref new Windows::Storage::Streams::Buffer(65536);
+                uint64_t got_bytes = 0, last_rep = 0;
+                while (true) {
+                    auto rb = Concurrency::create_task(stream->ReadAsync(
+                        buf, 65536, Windows::Storage::Streams::InputStreamOptions::Partial)).get();
+                    if (rb->Length == 0) break;
+                    hasher->Append(rb);
+                    Microsoft::WRL::ComPtr<Windows::Storage::Streams::IBufferByteAccess> acc;
+                    if (SUCCEEDED(reinterpret_cast<IInspectable*>(rb)->QueryInterface(IID_PPV_ARGS(&acc)))) {
+                        byte* ptr = nullptr;
+                        if (SUCCEEDED(acc->Buffer(&ptr)) && ptr) {
+                            DWORD wr = 0;
+                            WriteFile(h_oz, ptr, rb->Length, &wr, nullptr);
+                            got_bytes += wr;
+                        }
+                    }
+                    if (got_bytes - last_rep >= 262144 || (oracle_total > 0 && got_bytes >= oracle_total)) {
+                        last_rep = got_bytes;
+                        on_progress(L"[1/3] Downloading parity data: " + std::to_wstring(got_bytes / (1024 * 1024)) + L" MB...",
+                                    got_bytes, oracle_total, true);
+                    }
+                }
+                CloseHandle(h_oz);
+                const std::wstring actual_sha = to_lower_hex(hasher->GetValueAndReset());
+                if (!expected_oracle_sha.empty() && actual_sha != expected_oracle_sha) {
+                    DeleteFileW(oracle_zip.c_str());
+                    on_progress(L"SHA-256 verification failed for parity data.", 0, 0, false);
+                    on_done(false);
+                    return;
+                }
+
+                // Shared destination folder readable by both MCHorizonUWP and MCHorizonUWP.Engine.<ver>
+                const std::wstring shared_root = horizon_uwp::bridge::shared_data_root();
+                const std::wstring res_root = shared_root + L"\\resources";
+                const std::wstring ver_dir = res_root + L"\\" + minecraft_version;
+                CreateDirectoryW(res_root.c_str(), nullptr);
+                CreateDirectoryW(ver_dir.c_str(), nullptr);
+
+                // Extract oracle files (holding registries.json back until client.jar assets also succeed)
+                on_progress(L"[1/3] Extracting parity data...", 0, 0, true);
+                std::wstring zerr;
+                if (!horizon_uwp::minizip::extract_zip_filtered(
+                        oracle_zip, ver_dir,
+                        [](const std::string& name) { return name != "registries.json"; },
+                        [on_progress](uint64_t done, uint64_t total) {
+                            on_progress(L"[1/3] Extracting parity data (" + std::to_wstring(done) + L"/" + std::to_wstring(total) + L")...",
+                                        done, total, true);
+                        }, zerr)) {
+                    DeleteFileW(oracle_zip.c_str());
+                    on_progress(L"Parity extraction failed: " + zerr, 0, 0, false);
+                    on_done(false);
+                    return;
+                }
+
+                // Phase 2: Fetch Mojang version manifest -> official client.jar
+                on_progress(L"[2/3] Fetching Mojang manifest for Minecraft " + minecraft_version + L"...", 0, 0, true);
+                auto man_uri = ref new Windows::Foundation::Uri(ref new Platform::String(kMojangManifestUrl));
+                auto man_text = Concurrency::create_task(http->GetStringAsync(man_uri)).get();
+                Windows::Data::Json::JsonObject^ root = nullptr;
+                if (!Windows::Data::Json::JsonObject::TryParse(man_text, &root) || !root || !root->HasKey(L"versions")) {
+                    DeleteFileW(oracle_zip.c_str());
+                    on_progress(L"Invalid Mojang version manifest.", 0, 0, false);
+                    on_done(false);
+                    return;
+                }
+                std::wstring ver_url;
+                auto versions = root->GetNamedArray(L"versions");
+                for (unsigned i = 0; i < versions->Size; ++i) {
+                    auto v = versions->GetObjectAt(i);
+                    if (json_str(v, L"id") == minecraft_version) { ver_url = json_str(v, L"url"); break; }
+                }
+                if (ver_url.empty()) {
+                    DeleteFileW(oracle_zip.c_str());
+                    on_progress(L"Minecraft " + minecraft_version + L" not found in Mojang manifest.", 0, 0, false);
+                    on_done(false);
+                    return;
+                }
+                auto vmeta_text = Concurrency::create_task(http->GetStringAsync(
+                    ref new Windows::Foundation::Uri(ref new Platform::String(ver_url.c_str())))).get();
+                Windows::Data::Json::JsonObject^ vroot = nullptr;
+                if (!Windows::Data::Json::JsonObject::TryParse(vmeta_text, &vroot) || !vroot || !vroot->HasKey(L"downloads")) {
+                    DeleteFileW(oracle_zip.c_str());
+                    on_progress(L"Invalid Mojang version metadata.", 0, 0, false);
+                    on_done(false);
+                    return;
+                }
+                auto client = vroot->GetNamedObject(L"downloads")->GetNamedObject(L"client");
+                const std::wstring jar_url = json_str(client, L"url");
+                const uint64_t jar_expected = json_u64(client, L"size", 0);
+                if (jar_url.empty()) {
+                    DeleteFileW(oracle_zip.c_str());
+                    on_progress(L"Missing Mojang client.jar download URL.", 0, 0, false);
+                    on_done(false);
+                    return;
+                }
+
+                on_progress(L"[2/3] Downloading Minecraft " + minecraft_version + L" assets...", 0, jar_expected, true);
+                auto jresp = Concurrency::create_task(http->GetAsync(
+                    ref new Windows::Foundation::Uri(ref new Platform::String(jar_url.c_str())),
+                    Windows::Web::Http::HttpCompletionOption::ResponseHeadersRead)).get();
+                jresp->EnsureSuccessStatusCode();
+                uint64_t jar_total = jar_expected;
+                if (jresp->Content && jresp->Content->Headers && jresp->Content->Headers->ContentLength) {
+                    jar_total = jresp->Content->Headers->ContentLength->Value;
+                }
+                auto jstream = Concurrency::create_task(jresp->Content->ReadAsInputStreamAsync()).get();
+                const std::wstring jar_path = temp_dir + L"\\mc-client-" + minecraft_version + L".jar";
+                HANDLE h_jar = CreateFile2(jar_path.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+                if (h_jar == INVALID_HANDLE_VALUE) {
+                    DeleteFileW(oracle_zip.c_str());
+                    on_progress(L"Could not create temporary file for Minecraft assets.", 0, 0, false);
+                    on_done(false);
+                    return;
+                }
+                got_bytes = 0; last_rep = 0;
+                while (true) {
+                    auto rb = Concurrency::create_task(jstream->ReadAsync(
+                        buf, 65536, Windows::Storage::Streams::InputStreamOptions::Partial)).get();
+                    if (rb->Length == 0) break;
+                    Microsoft::WRL::ComPtr<Windows::Storage::Streams::IBufferByteAccess> acc;
+                    if (SUCCEEDED(reinterpret_cast<IInspectable*>(rb)->QueryInterface(IID_PPV_ARGS(&acc)))) {
+                        byte* ptr = nullptr;
+                        if (SUCCEEDED(acc->Buffer(&ptr)) && ptr) {
+                            DWORD wr = 0;
+                            WriteFile(h_jar, ptr, rb->Length, &wr, nullptr);
+                            got_bytes += wr;
+                        }
+                    }
+                    if (got_bytes - last_rep >= 262144 || (jar_total > 0 && got_bytes >= jar_total)) {
+                        last_rep = got_bytes;
+                        std::wstring msg = L"[2/3] Downloading Minecraft " + minecraft_version + L": " +
+                            std::to_wstring(got_bytes / (1024 * 1024)) + L" MB";
+                        if (jar_total > 0) {
+                            uint64_t pct = (got_bytes * 100) / jar_total;
+                            if (pct > 100) pct = 100;
+                            msg += L" / " + std::to_wstring(jar_total / (1024 * 1024)) + L" MB (" + std::to_wstring(pct) + L"%)";
+                        }
+                        on_progress(msg, got_bytes, jar_total, true);
+                    }
+                }
+                CloseHandle(h_jar);
+
+                // Phase 3: Extract assets/, data/, and pack.png from client.jar
+                on_progress(L"[3/3] Extracting Minecraft " + minecraft_version + L" textures & data...", 0, 0, true);
+                if (!horizon_uwp::minizip::extract_zip_filtered(
+                        jar_path, ver_dir,
+                        [](const std::string& name) {
+                            return name.rfind("assets/", 0) == 0 || name.rfind("data/", 0) == 0 || name == "pack.png";
+                        },
+                        [minecraft_version, on_progress](uint64_t done, uint64_t total) {
+                            on_progress(L"[3/3] Extracting Minecraft " + minecraft_version + L" assets (" +
+                                        std::to_wstring(done) + L"/" + std::to_wstring(total) + L")...",
+                                        done, total, true);
+                        }, zerr)) {
+                    DeleteFileW(jar_path.c_str());
+                    DeleteFileW(oracle_zip.c_str());
+                    on_progress(L"Asset extraction failed: " + zerr, 0, 0, false);
+                    on_done(false);
+                    return;
+                }
+
+                // Final atomic readiness gate: extract registries.json last so partial installs never look ready!
+                if (!horizon_uwp::minizip::extract_zip_filtered(
+                        oracle_zip, ver_dir,
+                        [](const std::string& name) { return name == "registries.json"; },
+                        nullptr, zerr)) {
+                    DeleteFileW(jar_path.c_str());
+                    DeleteFileW(oracle_zip.c_str());
+                    on_progress(L"Could not finalize registries.json: " + zerr, 0, 0, false);
+                    on_done(false);
+                    return;
+                }
+
+                DeleteFileW(jar_path.c_str());
+                DeleteFileW(oracle_zip.c_str());
+                on_progress(L"Minecraft " + minecraft_version + L" assets ready to play!", 100, 100, false);
+                on_done(true);
+            } catch (Platform::Exception^ ex) {
+                on_progress(L"Asset preparation failed: " + std::wstring(ex->Message->Data()), 0, 0, false);
+                on_done(false);
+            } catch (...) {
+                on_progress(L"Asset preparation failed unexpectedly.", 0, 0, false);
+                on_done(false);
+            }
+        }, Concurrency::task_continuation_context::use_arbitrary());
 }
 
 inline void prepare_assets_streaming_async(

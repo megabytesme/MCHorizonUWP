@@ -4572,8 +4572,8 @@ void refresh() {
                 start->IsEnabled = true;
                 const std::wstring mc_ver = active_installed->minecraft_version;
                 start->Click += ref new RoutedEventHandler([mc_ver](Platform::Object^, RoutedEventArgs^) {
-                    hub_download_title = L"Importing Minecraft " + mc_ver + L" Resources";
-                    horizon_uwp::hub::show_prepare_assets_dialog(
+                    hub_download_title = L"Preparing Minecraft " + mc_ver + L" Assets";
+                    horizon_uwp::hub::prepare_assets_one_click_async(
                         mc_ver,
                         [](std::wstring status, uint64_t received, uint64_t total, bool active) {
                             if (!dispatcher) return;
