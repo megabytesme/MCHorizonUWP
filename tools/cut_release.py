@@ -233,7 +233,7 @@ def cut_engine(args: argparse.Namespace) -> None:
         "id": eng_id,
         "engine_version": eng_ver,
         "release_tag": tag,
-        "display_name": args.display_name or existing.get("display_name") or f"Minecraft {mc_ver}",
+        "display_name": args.display_name or f"Minecraft {mc_ver} Engine v{eng_ver}",
         "channel": args.channel or existing.get("channel") or "latest",
         "default": existing.get("default", mc_ver == "26.4.1"),
         "minecraft_version": mc_ver,

@@ -6,8 +6,8 @@
     "release_tag": "v1.0.0",
     "abi_version": 1,
     "download_url": "https://github.com/MegaBytesMe/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP-x64.appx",
-    "sha256": "75e98de4420304c965cc9fb468de9f593853c7841a956f75208dc776e5887961",
-    "size_bytes": 883155,
+    "sha256": "4d8977c892bc3207843238862e7ebd78e667ecffa2a0edfeae131629a6fd5c7b",
+    "size_bytes": 883258,
     "changelog": [
       "Two-Track release catalog with fail-safe redirect discovery and offline cache",
       "4-arch evergreen Launcher packages (x64, arm64, x86, arm) + in-launcher update dialogs"
@@ -15,23 +15,23 @@
     "packages": {
       "x64": {
         "download_url": "https://github.com/MegaBytesMe/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP-x64.appx",
-        "sha256": "75e98de4420304c965cc9fb468de9f593853c7841a956f75208dc776e5887961",
-        "size_bytes": 883155
+        "sha256": "4d8977c892bc3207843238862e7ebd78e667ecffa2a0edfeae131629a6fd5c7b",
+        "size_bytes": 883258
       },
       "arm64": {
         "download_url": "https://github.com/MegaBytesMe/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP-arm64.appx",
-        "sha256": "f2bdda3900b75a4f5b006db2424ba60899403046cf897346f2e6152e59b5fb56",
-        "size_bytes": 918561
+        "sha256": "38acb59bd0014921a00870cb3f732489b5256b7261d437b7ab3128ed77b4d5c7",
+        "size_bytes": 919004
       },
       "x86": {
         "download_url": "https://github.com/MegaBytesMe/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP-x86.appx",
-        "sha256": "810ca76c2e11b6d5823a035a04d4772fe593b87ec2da086d234183724d7c3ea4",
-        "size_bytes": 812301
+        "sha256": "2a9aaaaa53987bb936e3400d08a9a87c9b16493c80e6225d649a3ab2faaa5ac0",
+        "size_bytes": 812205
       },
       "arm": {
         "download_url": "https://github.com/MegaBytesMe/MCHorizonUWP/releases/download/v1.0.0/MCHorizonUWP-arm.appx",
-        "sha256": "c60e62bb1fcb966e20d922cb2a77405d0657912d5792eab12c82a86eba60ce83",
-        "size_bytes": 886811
+        "sha256": "171413ea24e399a8ecf824b7d0c0ee1b8bfa5a8847c7e742c07f372bc4658d3c",
+        "size_bytes": 886828
       }
     }
   },
@@ -40,7 +40,7 @@
       "id": "26.4.1",
       "engine_version": "1.0.0",
       "release_tag": "engine-26.4.1-v1.0.0",
-      "display_name": "Minecraft 26.4.1",
+      "display_name": "Minecraft 26.4.1 Engine v1.0.0",
       "channel": "latest",
       "default": true,
       "minecraft_version": "26.4.1",
@@ -102,7 +102,7 @@
       "id": "26.3",
       "engine_version": "1.0.0",
       "release_tag": "engine-26.3-v1.0.0",
-      "display_name": "Minecraft 26.3 (Mod Ecosystem)",
+      "display_name": "Minecraft 26.3 Engine v1.0.0",
       "channel": "legacy-mods",
       "default": false,
       "minecraft_version": "26.3",

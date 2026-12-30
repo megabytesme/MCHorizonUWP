@@ -33,7 +33,7 @@ if (-not (Test-Path -LiteralPath $BridgeDll -PathType Leaf)) {
 $BridgeDll = [IO.Path]::GetFullPath($BridgeDll)
 if (-not $MinecraftVersion) { $MinecraftVersion = $EngineId }
 if (-not $DisplayName) {
-    $DisplayName = if ($EngineId -eq '26.3') { 'Minecraft 26.3 (Mod Ecosystem)' } else { "Minecraft $EngineId" }
+    $DisplayName = "Minecraft $MinecraftVersion Engine v$EngineVersion"
 }
 $cleanId = $EngineId -replace '[^A-Za-z0-9]', '-'
 $pkgIdentity = "MCHorizonUWP.Engine.$cleanId"

@@ -22,8 +22,8 @@ Desktop and Mobile download engines automatically in-app. **Xbox Dev Mode** user
 
 | Engine | Channel | Release | Xbox Dev Mode (`x64`) |
 | --- | --- | --- | --- |
-| **Minecraft 26.4.1** | `latest` | [`engine-26.4.1-v1.0.0`](https://github.com/MegaBytesMe/MCHorizonUWP/releases/tag/engine-26.4.1-v1.0.0) | [`MCHorizonUWP.Engine.26-4-1_x64.appx`](https://github.com/MegaBytesMe/MCHorizonUWP/releases/download/engine-26.4.1-v1.0.0/MCHorizonUWP.Engine.26-4-1_x64.appx) |
-| **Minecraft 26.3 (Mod Ecosystem)** | `legacy-mods` | [`engine-26.3-v1.0.0`](https://github.com/MegaBytesMe/MCHorizonUWP/releases/tag/engine-26.3-v1.0.0) | [`MCHorizonUWP.Engine.26-3_x64.appx`](https://github.com/MegaBytesMe/MCHorizonUWP/releases/download/engine-26.3-v1.0.0/MCHorizonUWP.Engine.26-3_x64.appx) |
+| **Minecraft 26.4.1 Engine v1.0.0** | `latest` | [`engine-26.4.1-v1.0.0`](https://github.com/MegaBytesMe/MCHorizonUWP/releases/tag/engine-26.4.1-v1.0.0) | [`MCHorizonUWP.Engine.26-4-1_x64.appx`](https://github.com/MegaBytesMe/MCHorizonUWP/releases/download/engine-26.4.1-v1.0.0/MCHorizonUWP.Engine.26-4-1_x64.appx) |
+| **Minecraft 26.3 Engine v1.0.0** | `legacy-mods` | [`engine-26.3-v1.0.0`](https://github.com/MegaBytesMe/MCHorizonUWP/releases/tag/engine-26.3-v1.0.0) | [`MCHorizonUWP.Engine.26-3_x64.appx`](https://github.com/MegaBytesMe/MCHorizonUWP/releases/download/engine-26.3-v1.0.0/MCHorizonUWP.Engine.26-3_x64.appx) |
 
 ---
 
@@ -32,7 +32,7 @@ Desktop and Mobile download engines automatically in-app. **Xbox Dev Mode** user
 MCHorizonUWP ships a single lightweight **Main Shell** (`MCHorizonUWP-<arch>.appx`, ~1 MB, zero bundled game engines) that runs identically on **Windows Desktop (`x64` / `ARM64` / `x86`)**, **Windows 10 Mobile / Lumia 950 XL (`ARM32`)**, and **Xbox (`x64`)**:
 
 1. **Install `MCHorizonUWP`** (and trust the signing certificate `windows-app-signing.cer` if sideloading).
-2. **Pick a Minecraft version** using the **Engine Version Pill** next to `PLAY` on the Home dock (`Minecraft 26.4.1 [Latest]` by default, or `Minecraft 26.3 [Mod Ecosystem]`).
+2. **Pick a Minecraft version** using the **Engine Version Pill** next to `PLAY` on the Home dock (`Minecraft 26.4.1 Engine v1.0.0` by default, or `Minecraft 26.3 Engine v1.0.0`).
 3. **Install the Engine Optional Package**:
    - **Windows Desktop / Mobile:** Click **`Install Engine`** — the launcher downloads the signed `Horizon.Engine.<id>_<arch>.appx` from `catalog/releases-v1.json`, verifies SHA-256, invokes Windows App Installer, and auto-detects the attached Optional Package via `PackageCatalog`.
    - **Xbox (`Windows.Xbox`):** The launcher detects Xbox automatically and opens a controller-friendly modal showing how to install `Horizon.Engine.<id>_x64.appx` as a supporting package via Xbox Device Portal (`https://<xbox-ip>:11443`) with a live **`Refresh Engines`** button.

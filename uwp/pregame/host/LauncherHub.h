@@ -307,7 +307,7 @@ inline ReleasesCatalog builtin_default_catalog() {
     e2641.id = L"26.4.1";
     e2641.engine_version = L"1.0.0";
     e2641.release_tag = L"engine-26.4.1-v1.0.0";
-    e2641.display_name = L"Minecraft 26.4.1";
+    e2641.display_name = L"Minecraft 26.4.1 Engine v1.0.0";
     e2641.channel = L"latest";
     e2641.is_default = true;
     e2641.minecraft_version = L"26.4.1";
@@ -327,7 +327,7 @@ inline ReleasesCatalog builtin_default_catalog() {
     e263.id = L"26.3";
     e263.engine_version = L"1.0.0";
     e263.release_tag = L"engine-26.3-v1.0.0";
-    e263.display_name = L"Minecraft 26.3 (Mod Ecosystem)";
+    e263.display_name = L"Minecraft 26.3 Engine v1.0.0";
     e263.channel = L"legacy-mods";
     e263.is_default = false;
     e263.minecraft_version = L"26.3";
@@ -386,7 +386,7 @@ inline bool parse_releases_catalog_json(Platform::String^ raw, ReleasesCatalog& 
             e.id = json_str(eobj, L"id");
             if (e.id.empty()) continue;
             e.engine_version = json_str(eobj, L"engine_version", L"1.0.0");
-            e.display_name = json_str(eobj, L"display_name", L"Minecraft " + e.id);
+            e.display_name = json_str(eobj, L"display_name", L"Minecraft " + e.id + L" Engine v" + e.engine_version);
             e.channel = json_str(eobj, L"channel", L"latest");
             e.is_default = json_bool(eobj, L"default", false);
             e.minecraft_version = json_str(eobj, L"minecraft_version", e.id);

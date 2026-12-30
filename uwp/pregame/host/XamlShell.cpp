@@ -4351,7 +4351,7 @@ void refresh() {
                         auto ecard = ref new StackPanel();
                         ecard->Spacing = 6;
                         auto etitle = text(ref new Platform::String(
-                            (L"Engine Update Available: " + ce.display_name + L" (v" + cur_inst->engine_version + L" -> v" + ce.engine_version + L")").c_str()), 15);
+                            (L"Engine Update Available: Minecraft " + ce.minecraft_version + L" Engine (v" + cur_inst->engine_version + L" -> v" + ce.engine_version + L")").c_str()), 15);
                         etitle->FontWeight = Windows::UI::Text::FontWeights::SemiBold;
                         ecard->Children->Append(etitle);
                         for (const auto& line : ce.changelog) {
@@ -4430,14 +4430,16 @@ void refresh() {
             const auto* active_installed = horizon_uwp::bridge::find_installed_engine(active_id);
             if (!active_installed && !hub_progress_active) {
                 horizon_uwp::hub::CatalogEngineEntry catalog_copy{};
-                catalog_copy.id = active_id;
-                catalog_copy.display_name = L"Minecraft " + active_id;
+                if (catalog_copy.id.empty()) {
+                    catalog_copy.id = active_id;
+                    catalog_copy.display_name = L"Minecraft " + active_id + L" Engine v1.0.0";
+                }
                 for (const auto& ce : hub_catalog.engines) {
                     if (ce.id == active_id) { catalog_copy = ce; break; }
                 }
                 auto hero = ref new StackPanel();
                 hero->Spacing = 8;
-                auto ht = text(ref new Platform::String((catalog_copy.display_name + L" Engine Required").c_str()), 18);
+                auto ht = text(ref new Platform::String((catalog_copy.display_name + L" Required").c_str()), 18);
                 ht->FontWeight = Windows::UI::Text::FontWeights::SemiBold;
                 ht->Margin = Thickness(0);
                 hero->Children->Append(ht);
@@ -4446,7 +4448,7 @@ void refresh() {
                 hs->Margin = Thickness(0, 0, 0, 4);
                 hero->Children->Append(hs);
                 auto install_btn = ref new Button();
-                install_btn->Content = ref new Platform::String((L"Install " + catalog_copy.display_name + L" Engine").c_str());
+                install_btn->Content = ref new Platform::String((L"Install " + catalog_copy.display_name).c_str());
                 install_btn->Padding = Thickness(18, 10, 18, 10);
                 install_btn->FontWeight = Windows::UI::Text::FontWeights::SemiBold;
                 try {
@@ -4559,11 +4561,13 @@ void refresh() {
             }
 
             // Engine Version Selector Pill immediately to the left of the primary PLAY CTA!
-            std::wstring pill_label = L"Minecraft " + active_id;
-            if (active_id == L"26.4.1" || (active_catalog && active_catalog->channel == L"latest")) {
-                pill_label += L" [Latest]";
-            } else if (active_id == L"26.3" || (active_catalog && active_catalog->channel == L"legacy-mods")) {
-                pill_label += L" [Mod Ecosystem]";
+            std::wstring pill_label;
+            if (active_installed) {
+                pill_label = L"Minecraft " + active_installed->minecraft_version + L" Engine v" + active_installed->engine_version;
+            } else if (active_catalog) {
+                pill_label = L"Minecraft " + active_catalog->minecraft_version + L" Engine v" + active_catalog->engine_version;
+            } else {
+                pill_label = L"Minecraft " + active_id + L" Engine";
             }
             if (!active_installed) {
                 pill_label += L" (Not Installed)";
@@ -4572,6 +4576,7 @@ void refresh() {
             auto pill_btn = ref new Button();
             pill_btn->Content = ref new Platform::String(pill_label.c_str());
             pill_btn->Margin = Thickness(12, 6, 8, 6);
+            pill_btn->MaxWidth = 360;
             auto flyout = ref new MenuFlyout();
             std::vector<std::wstring> seen_ids;
             auto add_version_item = [&](const std::wstring& id, const std::wstring& label, bool is_installed, bool abi_ok) {
@@ -4631,7 +4636,7 @@ void refresh() {
                 auto catalog_copy = active_catalog ? *active_catalog : horizon_uwp::hub::CatalogEngineEntry{};
                 if (catalog_copy.id.empty()) {
                     catalog_copy.id = active_id;
-                    catalog_copy.display_name = L"Minecraft " + active_id;
+                    catalog_copy.display_name = L"Minecraft " + active_id + L" Engine v1.0.0";
                 }
                 start->Click += ref new RoutedEventHandler([active_id, catalog_copy](Platform::Object^, RoutedEventArgs^) {
                     if (horizon_uwp::bridge::is_xbox_device()) {
